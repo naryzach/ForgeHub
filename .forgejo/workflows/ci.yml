@@ -1,0 +1,19 @@
+name: CI
+# Checks every push and pull request.
+
+# Runs on the homelab runner (label "linux": Rust/Node/JDK 21/Android SDK are installed there; no containers involved).
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Assemble debug APK
+    runs-on: linux
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assemble debug APK
+        run: sh ./gradlew --no-daemon --console=plain -Dorg.gradle.jvmargs=-Xmx2g -Dorg.gradle.workers.max=2 :app:assembleDebug
