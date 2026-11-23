@@ -151,8 +151,8 @@ fun LoginScreen(
                     }
                     if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
                         cleanUrl = "https://$cleanUrl"
-                        serverUrl = cleanUrl
                     }
+                    serverUrl = cleanUrl
 
                     isCheckingServer = true
                     errorMessage = null
@@ -193,18 +193,19 @@ fun LoginScreen(
     }
 
     if (showAuthDialog) {
+        val normalizedUrl = serverUrl.trim().trimEnd('/')
         AuthPopupDialog(
-            serverUrl = serverUrl.trimEnd('/'),
+            serverUrl = normalizedUrl,
             onDismiss = { showAuthDialog = false },
             onAuthSuccess = { token, username ->
                 scope.launch {
-                    val client = ForgejoApiClient(serverUrl.trimEnd('/'), token)
+                    val client = ForgejoApiClient(normalizedUrl, token)
                     val userRes = client.getCurrentUser()
                     val fullName = userRes.getOrNull()?.fullName
                     val avatarUrl = userRes.getOrNull()?.avatarUrl
 
                     authPrefs.addOrUpdateAccount(
-                        serverUrl = serverUrl.trimEnd('/'),
+                        serverUrl = normalizedUrl,
                         token = token,
                         username = username,
                         fullName = fullName,
@@ -386,7 +387,7 @@ fun AutoSignInTab(
                         onCheckedChange = { allPermissions = it }
                     )
                     Text(
-                        text = if (allPermissions) "All Scopes (repo, user, issue, notification)" else "Minimal (repo, read:user)",
+                        text = if (allPermissions) "All Scopes (repository, user, issue, notification)" else "Minimal (read:repository, read:user, read:issue)",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
@@ -425,7 +426,7 @@ fun AutoSignInTab(
                     val scopes = if (allPermissions) {
                         listOf("all")
                     } else {
-                        listOf("repo", "read:user", "read:issue")
+                        listOf("read:repository", "read:user", "read:issue")
                     }
 
                     val tokenResult = client.createAccessToken(
@@ -471,6 +472,9 @@ fun WebLoginTab(
     var targetUrl by remember { mutableStateOf("$serverUrl/user/settings/applications") }
     var manualTokenInput by remember { mutableStateOf("") }
     var usernameInput by remember { mutableStateOf("") }
+    var isVerifying by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
 
     Column(modifier = Modifier.fillMaxSize()) {
         Card(
@@ -485,7 +489,7 @@ fun WebLoginTab(
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
                 )
                 Text(
-                    text = "Log into your account below. Generate a token under Settings > Applications, then paste it here:",
+                    text = "Log into your account below. Generate a token with read:repository & read:user under Settings > Applications, then paste it here:",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -497,28 +501,56 @@ fun WebLoginTab(
                 ) {
                     OutlinedTextField(
                         value = usernameInput,
-                        onValueChange = { usernameInput = it },
+                        onValueChange = { usernameInput = it; errorMessage = null },
                         placeholder = { Text("Username") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
                         value = manualTokenInput,
-                        onValueChange = { manualTokenInput = it },
+                        onValueChange = { manualTokenInput = it; errorMessage = null },
                         placeholder = { Text("Generated Token") },
                         singleLine = true,
                         modifier = Modifier.weight(1.5f)
                     )
                     Button(
                         onClick = {
-                            if (manualTokenInput.isNotBlank()) {
-                                onAuthSuccess(manualTokenInput.trim(), usernameInput.trim().ifEmpty { "user" })
+                            val trimmedToken = manualTokenInput.trim()
+                            if (trimmedToken.isBlank()) return@Button
+                            isVerifying = true
+                            errorMessage = null
+                            scope.launch {
+                                val client = ForgejoApiClient(serverUrl, trimmedToken)
+                                val userResult = client.getCurrentUser()
+                                isVerifying = false
+                                userResult.onSuccess { user ->
+                                    val resolvedUser = user.login.ifBlank { usernameInput.trim().ifEmpty { "user" } }
+                                    onAuthSuccess(trimmedToken, resolvedUser)
+                                }.onFailure { ex ->
+                                    errorMessage = "Token verification failed (ensure read:user scope is enabled): ${ex.localizedMessage ?: "Invalid token"}"
+                                }
                             }
                         },
-                        enabled = manualTokenInput.isNotBlank()
+                        enabled = manualTokenInput.isNotBlank() && !isVerifying
                     ) {
-                        Text("Save")
+                        if (isVerifying) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        } else {
+                            Text("Save")
+                        }
                     }
+                }
+                if (errorMessage != null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = errorMessage ?: "",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.labelSmall
+                    )
                 }
             }
         }
@@ -568,7 +600,7 @@ fun ManualTokenTab(
             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
         )
         Text(
-            text = "Required permissions on Forgejo:\n• repo (Repository access & release downloads)\n• read:user (User profile)\n• issue (Optional: issues & pull requests)",
+            text = "Required permissions on Forgejo:\n• read:repository (Repository access & release downloads)\n• read:user (User profile & repository list)\n• read:issue (Optional: issues & pull requests)",
             style = MaterialTheme.typography.bodySmall.copy(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 lineHeight = 18.sp

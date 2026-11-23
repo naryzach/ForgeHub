@@ -59,7 +59,7 @@ class AuthPreferences(private val context: Context) {
         fullName: String? = null,
         avatarUrl: String? = null
     ): ServerAccount {
-        val cleanUrl = serverUrl.trimEnd('/')
+        val cleanUrl = serverUrl.trim().trimEnd('/')
         var savedAccount: ServerAccount? = null
 
         context.dataStore.edit { prefs ->

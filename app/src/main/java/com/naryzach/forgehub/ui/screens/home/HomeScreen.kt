@@ -24,6 +24,7 @@ import com.naryzach.forgehub.data.model.Repository
 import com.naryzach.forgehub.data.model.ServerAccount
 import com.naryzach.forgehub.ui.components.AccountSwitcherModal
 import com.naryzach.forgehub.ui.components.RepoCard
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.OffsetDateTime
@@ -43,26 +44,30 @@ fun HomeScreen(
         ForgejoApiClient(activeAccount.cleanServerUrl, activeAccount.token)
     }
 
-    var repos by remember { mutableStateOf<List<Repository>>(emptyList()) }
-    var searchQuery by remember { mutableStateOf("") }
+    var repos by remember(activeAccount) { mutableStateOf<List<Repository>>(emptyList()) }
+    var searchQuery by remember(activeAccount) { mutableStateOf("") }
     var currentSort by remember { mutableStateOf(RepoSort.RECENTLY_UPDATED) }
     var showSortMenu by remember { mutableStateOf(false) }
     var showAccountSheet by remember { mutableStateOf(false) }
 
-    var isLoading by remember { mutableStateOf(true) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    var filterType by remember { mutableIntStateOf(0) } // 0 = All, 1 = Sources, 2 = Forks
+    var isLoading by remember(activeAccount) { mutableStateOf(true) }
+    var errorMessage by remember(activeAccount) { mutableStateOf<String?>(null) }
+    var filterType by remember(activeAccount) { mutableIntStateOf(0) } // 0 = All, 1 = Sources, 2 = Forks
 
     val scope = rememberCoroutineScope()
+    var loadJob by remember { mutableStateOf<Job?>(null) }
 
     fun loadRepos() {
+        loadJob?.cancel()
         isLoading = true
         errorMessage = null
-        scope.launch {
-            val result = if (searchQuery.isBlank()) {
-                client.getUserRepos(page = 1, limit = 100)
+        val targetClient = client
+        val query = searchQuery
+        loadJob = scope.launch {
+            val result = if (query.isBlank()) {
+                targetClient.getAllUserRepos()
             } else {
-                client.searchRepos(searchQuery)
+                targetClient.searchRepos(query)
             }
 
             result.onSuccess { list ->
@@ -316,6 +321,44 @@ fun HomeScreen(
             }
 
             Spacer(modifier = Modifier.height(6.dp))
+
+            if (isLoading && repos.isNotEmpty()) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp)
+                )
+            }
+
+            if (errorMessage != null && repos.isNotEmpty()) {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer
+                    ),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = errorMessage ?: "Refresh failed",
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { loadRepos() }) {
+                            Text("Retry")
+                        }
+                    }
+                }
+            }
 
             // 4. Repositories List or Loading/Error States
             when {

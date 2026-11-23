@@ -1,6 +1,7 @@
 package com.naryzach.forgehub.data.api
 
 import com.naryzach.forgehub.data.model.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -10,6 +11,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 class ForgejoApiClient(
@@ -36,7 +38,8 @@ class ForgejoApiClient(
         coerceInputValues = true
     }
 
-    private val apiRoot = "${baseUrl.trimEnd('/')}/api/v1"
+    private val cleanBaseUrl = baseUrl.trim().trimEnd('/')
+    private val apiRoot = "$cleanBaseUrl/api/v1"
 
     suspend fun checkServerHealth(): Result<String> = withContext(Dispatchers.IO) {
         try {
@@ -58,7 +61,7 @@ class ForgejoApiClient(
         password: String,
         otp: String? = null,
         tokenName: String = "ForgeHub Android (${System.currentTimeMillis() % 10000})",
-        scopes: List<String> = listOf("repo", "read:user", "read:issue")
+        scopes: List<String> = listOf("read:repository", "read:user", "read:issue")
     ): Result<CreatedTokenResponse> = withContext(Dispatchers.IO) {
         try {
             val credentials = Credentials.basic(username, password)
@@ -108,30 +111,78 @@ class ForgejoApiClient(
     }
 
     suspend fun getUserRepos(page: Int = 1, limit: Int = 50): Result<List<Repository>> = withContext(Dispatchers.IO) {
-        get("$apiRoot/user/repos?page=$page&limit=$limit&sort=updated")
+        get("$apiRoot/user/repos?page=$page&limit=$limit&order_by=recentupdate")
+    }
+
+    suspend fun getAllUserRepos(pageSize: Int = 50, maxPages: Int = 20): Result<List<Repository>> = withContext(Dispatchers.IO) {
+        try {
+            val collected = LinkedHashMap<Long, Repository>()
+            var page = 1
+            var effectivePageSize = pageSize
+
+            while (page <= maxPages) {
+                val url = "$apiRoot/user/repos?page=$page&limit=$pageSize&order_by=recentupdate"
+                val request = Request.Builder().url(url).build()
+                val (totalCount, batch) = client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        return@withContext Result.failure(IOException("Server error ${response.code}: ${response.message}"))
+                    }
+                    val total = response.header("X-Total-Count")?.toIntOrNull()
+                    val body = response.body?.string() ?: "[]"
+                    total to json.decodeFromString<List<Repository>>(body)
+                }
+
+                if (batch.isEmpty()) break
+
+                if (page == 1 && batch.size < pageSize) {
+                    effectivePageSize = batch.size
+                }
+
+                val beforeSize = collected.size
+                for (repo in batch) {
+                    collected[repo.id] = repo
+                }
+
+                if (collected.size == beforeSize) {
+                    break
+                }
+                if (totalCount != null && collected.size >= totalCount) {
+                    break
+                }
+                if (totalCount == null && batch.size < effectivePageSize) {
+                    break
+                }
+                page++
+            }
+
+            Result.success(collected.values.toList())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
     suspend fun searchRepos(query: String): Result<List<Repository>> = withContext(Dispatchers.IO) {
-        val url = if (query.isBlank()) {
-            "$apiRoot/user/repos?limit=50&sort=updated"
-        } else {
-            "$apiRoot/repos/search?q=$query&limit=50"
+        if (query.isBlank()) {
+            return@withContext getAllUserRepos()
         }
-        
+
+        val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+        val url = "$apiRoot/repos/search?q=$encoded&limit=50&sort=updated&order=desc"
+
         try {
             val request = Request.Builder().url(url).build()
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
                     return@withContext Result.failure(IOException("Server error ${response.code}: ${response.message}"))
                 }
-                val body = response.body?.string() ?: "[]"
-                if (query.isBlank()) {
-                    Result.success(json.decodeFromString(body))
-                } else {
-                    val searchResult = json.decodeFromString<SearchRepoResponse>(body)
-                    Result.success(searchResult.data)
-                }
+                val body = response.body?.string() ?: "{}"
+                val searchResult = json.decodeFromString<SearchRepoResponse>(body)
+                Result.success(searchResult.data)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -188,7 +239,7 @@ class ForgejoApiClient(
     }
 
     fun getArchiveDownloadUrl(owner: String, repo: String, ref: String = "main"): String {
-        return "${baseUrl.trimEnd('/')}/$owner/$repo/archive/$ref.zip"
+        return "$cleanBaseUrl/$owner/$repo/archive/$ref.zip"
     }
 
     suspend fun getDirectoryContents(owner: String, repo: String, path: String = "", ref: String = "main"): Result<List<FileEntry>> = withContext(Dispatchers.IO) {

@@ -142,7 +142,7 @@ data class FileEntry(
 @Serializable
 data class CreateTokenRequest(
     val name: String,
-    val scopes: List<String> = listOf("repo", "read:user")
+    val scopes: List<String> = listOf("read:repository", "read:user")
 )
 
 @Serializable
@@ -163,7 +163,7 @@ data class ServerAccount(
     val fullName: String? = null,
     val avatarUrl: String? = null
 ) {
-    val cleanServerUrl: String get() = serverUrl.trimEnd('/')
+    val cleanServerUrl: String get() = serverUrl.trim().trimEnd('/')
     val hostDisplayName: String get() = cleanServerUrl.removePrefix("https://").removePrefix("http://")
 }
 
