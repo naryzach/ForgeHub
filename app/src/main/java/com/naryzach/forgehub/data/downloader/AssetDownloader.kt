@@ -13,7 +13,8 @@ object AssetDownloader {
         context: Context,
         asset: ReleaseAsset,
         repoName: String,
-        token: String = ""
+        token: String = "",
+        serverUrl: String = ""
     ): Long {
         try {
             val downloadUri = Uri.parse(asset.browserDownloadUrl)
@@ -25,7 +26,10 @@ object AssetDownloader {
                 setAllowedOverMetered(true)
                 setAllowedOverRoaming(true)
 
-                if (token.isNotBlank()) {
+                // The access token goes only to the server it belongs to, never to some other host a link points at.
+                val downloadHost = downloadUri.host
+                val serverHost = runCatching { Uri.parse(serverUrl).host }.getOrNull()
+                if (token.isNotBlank() && downloadHost != null && downloadHost.equals(serverHost, ignoreCase = true)) {
                     addRequestHeader("Authorization", "token $token")
                 }
             }

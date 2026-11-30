@@ -227,7 +227,7 @@ fun RepoDetailScreen(
                             name = "$repoName-$currentBranch.zip",
                             browserDownloadUrl = zipUrl
                         )
-                        AssetDownloader.downloadAsset(context, dummyAsset, repoName, serverAccount.token)
+                        AssetDownloader.downloadAsset(context, dummyAsset, repoName, serverAccount.token, serverAccount.serverUrl)
                     }) {
                         Icon(imageVector = Icons.Default.Download, contentDescription = "Download ZIP Archive")
                     }
@@ -480,7 +480,8 @@ fun RepoDetailScreen(
                                                 context = context,
                                                 asset = asset,
                                                 repoName = repoName,
-                                                token = serverAccount.token
+                                                token = serverAccount.token,
+                                                serverUrl = serverAccount.serverUrl
                                             )
                                         }
                                     )
