@@ -24,7 +24,9 @@ class ForgejoApiClient(
         .addInterceptor { chain ->
             val original = chain.request()
             val requestBuilder = original.newBuilder()
-                .header("Accept", "application/json")
+            if (original.header("Accept") == null) {
+                requestBuilder.header("Accept", "application/json")
+            }
             if (token.isNotBlank()) {
                 requestBuilder.header("Authorization", "token $token")
             }

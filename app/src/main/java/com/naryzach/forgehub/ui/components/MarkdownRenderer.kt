@@ -5,8 +5,11 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.View
+import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -43,6 +46,10 @@ private const val ASSET_PREFIX = "/__forgehub_assets__/katex/"
 private val FORGEJO_MEDIA_PATH_REGEX = Regex(
     "^/([^/]+)/([^/]+)/(?:media|raw)/(?:branch|tag|commit)/([^/]+)/(.+)$"
 )
+private val LAZY_LOADING_ATTR_REGEX = Regex(
+    pattern = "\\bloading\\s*=\\s*([\"'])lazy\\1",
+    options = setOf(RegexOption.IGNORE_CASE)
+)
 
 @Composable
 fun MarkdownView(
@@ -50,6 +57,7 @@ fun MarkdownView(
     modifier: Modifier = Modifier,
     apiClient: ForgejoApiClient? = null,
     serverBaseUrl: String = "",
+    repoHtmlUrl: String = "",
     owner: String = "",
     repoName: String = "",
     branch: String = "main",
@@ -87,9 +95,11 @@ fun MarkdownView(
                     bodyHtml = renderedHtml ?: "",
                     apiClient = apiClient,
                     serverBaseUrl = serverBaseUrl,
+                    repoHtmlUrl = repoHtmlUrl,
                     owner = owner,
                     repoName = repoName,
                     branch = branch,
+                    directoryPath = directoryPath,
                     modifier = modifier
                 )
             }
@@ -131,9 +141,11 @@ private fun RichHtmlMarkdownWebView(
     bodyHtml: String,
     apiClient: ForgejoApiClient,
     serverBaseUrl: String,
+    repoHtmlUrl: String,
     owner: String,
     repoName: String,
     branch: String,
+    directoryPath: String,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -143,6 +155,9 @@ private fun RichHtmlMarkdownWebView(
 
     val cleanServerBase = remember(serverBaseUrl) { serverBaseUrl.trim().trimEnd('/') }
     val serverUri = remember(cleanServerBase) { runCatching { Uri.parse(cleanServerBase) }.getOrNull() }
+    val canonicalUri = remember(repoHtmlUrl) {
+        if (repoHtmlUrl.isBlank()) null else runCatching { Uri.parse(repoHtmlUrl.trim()) }.getOrNull()
+    }
 
     val fullHtml = remember(bodyHtml, colorScheme, isDark) {
         buildHtmlDocument(
@@ -171,9 +186,23 @@ private fun RichHtmlMarkdownWebView(
     val currentClient = rememberUpdatedState(apiClient)
     val currentServerBase = rememberUpdatedState(cleanServerBase)
     val currentServerUri = rememberUpdatedState(serverUri)
+    val currentCanonicalUri = rememberUpdatedState(canonicalUri)
     val currentOwner = rememberUpdatedState(owner)
     val currentRepo = rememberUpdatedState(repoName)
     val currentBranch = rememberUpdatedState(branch)
+
+    val dirSegment = remember(directoryPath) {
+        directoryPath.trim('/').let { if (it.isEmpty()) "" else "$it/" }
+    }
+    val baseUrl = remember(cleanServerBase, owner, repoName, branch, dirSegment) {
+        if (cleanServerBase.isNotEmpty() && owner.isNotEmpty() && repoName.isNotEmpty()) {
+            "$cleanServerBase/$owner/$repoName/media/branch/$branch/$dirSegment"
+        } else if (cleanServerBase.isNotEmpty()) {
+            "$cleanServerBase/"
+        } else {
+            "https://forgehub.local/"
+        }
+    }
 
     AndroidView(
         factory = { ctx ->
@@ -189,7 +218,7 @@ private fun RichHtmlMarkdownWebView(
                     allowFileAccess = false
                     allowContentAccess = false
                     loadsImagesAutomatically = true
-                    mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                    mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                     useWideViewPort = false
                     loadWithOverviewMode = false
                     setSupportZoom(false)
@@ -198,6 +227,18 @@ private fun RichHtmlMarkdownWebView(
                 }
 
                 addJavascriptInterface(bridge, "ForgeHubBridge")
+
+                webChromeClient = object : WebChromeClient() {
+                    override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                        if (consoleMessage != null) {
+                            Log.d(
+                                "ForgeHubWebView",
+                                "[${consoleMessage.messageLevel()}] ${consoleMessage.message()} (line ${consoleMessage.lineNumber()})"
+                            )
+                        }
+                        return true
+                    }
+                }
 
                 webViewClient = object : WebViewClient() {
                     override fun shouldInterceptRequest(
@@ -221,9 +262,10 @@ private fun RichHtmlMarkdownWebView(
                                     rel.endsWith(".ttf", ignoreCase = true) -> "font/ttf"
                                     else -> "application/octet-stream"
                                 }
+                                val encoding = if (mime.startsWith("text/") || mime == "application/javascript") "UTF-8" else null
                                 WebResourceResponse(
                                     mime,
-                                    "UTF-8",
+                                    encoding,
                                     200,
                                     "OK",
                                     mapOf("Access-Control-Allow-Origin" to "*"),
@@ -232,13 +274,11 @@ private fun RichHtmlMarkdownWebView(
                             }.getOrNull()
                         }
 
-                        // 2. Authenticate requests targeting the active Forgejo server (e.g. private repo images)
-                        val srvUri = currentServerUri.value
-                        val sameHost = srvUri != null &&
-                            reqUri.host.equals(srvUri.host, ignoreCase = true) &&
-                            effectivePort(reqUri) == effectivePort(srvUri)
+                        // 2. Authenticate requests targeting the active Forgejo server OR its canonical ROOT_URL host
+                        val isForgejoHost = isSameOrigin(reqUri, currentServerUri.value) ||
+                            isSameOrigin(reqUri, currentCanonicalUri.value)
 
-                        if (sameHost) {
+                        if (isForgejoHost) {
                             val resolvedApiUrl = resolveAuthenticatedForgejoUrl(
                                 reqUri = reqUri,
                                 serverBase = currentServerBase.value,
@@ -246,8 +286,15 @@ private fun RichHtmlMarkdownWebView(
                                 currentRepo = currentRepo.value,
                                 currentBranch = currentBranch.value
                             )
-                            val resource = currentClient.value.fetchAuthenticatedResourceSync(resolvedApiUrl)
-                                ?: return null
+                            var resource = currentClient.value.fetchAuthenticatedResourceSync(resolvedApiUrl)
+                            if ((resource == null || resource.statusCode >= 400) && resolvedApiUrl.contains("/api/v1/repos/") && resolvedApiUrl.contains("/media/")) {
+                                val rawFallbackUrl = resolvedApiUrl.replaceFirst("/media/", "/raw/")
+                                val fallback = currentClient.value.fetchAuthenticatedResourceSync(rawFallbackUrl)
+                                if (fallback != null && fallback.statusCode in 200..299) {
+                                    resource = fallback
+                                }
+                            }
+                            if (resource == null) return null
 
                             val mime = if (
                                 path.endsWith(".svg", ignoreCase = true) &&
@@ -289,10 +336,10 @@ private fun RichHtmlMarkdownWebView(
             }
         },
         update = { webView ->
-            if (webView.tag != fullHtml) {
-                webView.tag = fullHtml
-                val base = if (cleanServerBase.isNotEmpty()) "$cleanServerBase/" else "https://forgehub.local/"
-                webView.loadDataWithBaseURL(base, fullHtml, "text/html", "UTF-8", null)
+            val loadKey = Pair(baseUrl, fullHtml)
+            if (webView.tag != loadKey) {
+                webView.tag = loadKey
+                webView.loadDataWithBaseURL(baseUrl, fullHtml, "text/html", "UTF-8", null)
             }
         },
         modifier = modifier
@@ -301,9 +348,16 @@ private fun RichHtmlMarkdownWebView(
     )
 }
 
+private fun isSameOrigin(a: Uri, b: Uri?): Boolean {
+    if (b == null) return false
+    return a.host.equals(b.host, ignoreCase = true) && effectivePort(a) == effectivePort(b)
+}
+
 /**
  * Translates Forgejo web media/raw URLs (which require browser cookies for private repos)
- * to the token-authenticated REST API `/api/v1/repos/{owner}/{repo}/media/{path}?ref={ref}`.
+ * to the token-authenticated REST API `/api/v1/repos/{owner}/{repo}/media/{path}?ref={ref}`,
+ * and rewrites any other canonical-host Forgejo URLs (e.g. `/attachments/...`, `/avatars/...`)
+ * onto `serverBase` so requests work over Tailnet or alternate domains.
  */
 private fun resolveAuthenticatedForgejoUrl(
     reqUri: Uri,
@@ -338,7 +392,9 @@ private fun resolveAuthenticatedForgejoUrl(
         return "$serverBase/api/v1/repos/$owner/$repo/media/$filePath?ref=$ref"
     }
 
-    return reqUri.toString()
+    // Fallback: rewrite origin onto the active serverBase while keeping path & query
+    val query = reqUri.encodedQuery?.let { "?$it" } ?: ""
+    return "$serverBase$encodedPath$query"
 }
 
 private fun effectivePort(uri: Uri): Int {
@@ -404,6 +460,8 @@ private fun buildHtmlDocument(
         .chroma .gi { color: #116329; background: #DAFBE1; }
         """
     }
+
+    val eagerBodyHtml = LAZY_LOADING_ATTR_REGEX.replace(bodyHtml, "loading=\"eager\"")
 
     return """<!DOCTYPE html>
 <html>
@@ -636,11 +694,18 @@ private fun buildHtmlDocument(
   .katex {
     font-size: 1.05em;
   }
+  .katex, .katex * {
+    overflow-wrap: normal;
+    word-wrap: normal;
+  }
+  .katex svg {
+    height: inherit;
+  }
   $chromaCss
 </style>
 </head>
 <body>
-$bodyHtml
+$eagerBodyHtml
 <script src="${ASSET_PREFIX}katex.min.js"></script>
 <script src="${ASSET_PREFIX}mhchem.min.js"></script>
 <script>
@@ -657,6 +722,187 @@ $bodyHtml
     }
   }
 
+  function renderTexToNode(tex, isDisplay) {
+    var container = document.createElement(isDisplay ? 'div' : 'span');
+    container.className = isDisplay ? 'math-block' : 'math-inline';
+    try {
+      katex.render(tex, container, {
+        displayMode: isDisplay,
+        throwOnError: false,
+        strict: false,
+        trust: false
+      });
+    } catch (e) {
+      container.textContent = tex;
+    }
+    return container;
+  }
+
+  var SKIP_TAGS = {
+    CODE: 1, PRE: 1, SCRIPT: 1, STYLE: 1, TEXTAREA: 1,
+    KBD: 1, SAMP: 1, SVG: 1, NOSCRIPT: 1
+  };
+
+  function isEscaped(str, idx) {
+    var bs = 0;
+    for (var k = idx - 1; k >= 0 && str.charAt(k) === '\\'; k--) bs++;
+    return (bs % 2) === 1;
+  }
+
+  function findNextDelimiter(text, from) {
+    var best = null;
+    var patterns = [
+      { open: '$$', close: '$$', display: true },
+      { open: '\\[', close: '\\]', display: true },
+      { open: '\\(', close: '\\)', display: false },
+      { open: '$', close: '$', display: false }
+    ];
+    for (var p = 0; p < patterns.length; p++) {
+      var pat = patterns[p];
+      var idx = from;
+      while (idx < text.length) {
+        var pos = text.indexOf(pat.open, idx);
+        if (pos === -1) break;
+        if (isEscaped(text, pos)) {
+          idx = pos + 1;
+          continue;
+        }
+        // Avoid matching single '$' when it's actually '$$'
+        if (pat.open === '$' && text.charAt(pos + 1) === '$') {
+          idx = pos + 2;
+          continue;
+        }
+        if (best === null || pos < best.pos || (pos === best.pos && pat.open.length > best.pat.open.length)) {
+          best = { pos: pos, pat: pat };
+        }
+        break;
+      }
+    }
+    return best;
+  }
+
+  function looksLikeCurrency(expr, charAfterClose) {
+    // Closing '$' immediately followed by a digit (e.g. "$5/sq ft up to $1,500") is currency
+    if (charAfterClose && charAfterClose >= '0' && charAfterClose <= '9') return true;
+    // Pure money-like text starting with digits and containing English words without LaTeX commands
+    if (/^\d[\d,.]*\s+[A-Za-z]/.test(expr) && !/[\\^_{}=<>]/.test(expr)) return true;
+    return false;
+  }
+
+  function splitTextWithMath(text) {
+    var parts = [];
+    var cursor = 0;
+    var foundAny = false;
+
+    while (cursor < text.length) {
+      var hit = findNextDelimiter(text, cursor);
+      if (!hit) {
+        if (cursor < text.length) parts.push({ type: 'text', value: text.slice(cursor) });
+        break;
+      }
+      var openPos = hit.pos;
+      var pat = hit.pat;
+      var contentStart = openPos + pat.open.length;
+
+      // For single '$', opening '$' cannot be followed by whitespace
+      if (pat.open === '$' && (contentStart >= text.length || /\s/.test(text.charAt(contentStart)))) {
+        parts.push({ type: 'text', value: text.slice(cursor, contentStart) });
+        cursor = contentStart;
+        continue;
+      }
+
+      // Search for matching close delimiter
+      var searchFrom = contentStart;
+      var closePos = -1;
+      while (searchFrom < text.length) {
+        var c = text.indexOf(pat.close, searchFrom);
+        if (c === -1) break;
+        if (isEscaped(text, c)) {
+          searchFrom = c + 1;
+          continue;
+        }
+        if (pat.open === '$') {
+          if (c > contentStart && /\s/.test(text.charAt(c - 1))) {
+            searchFrom = c + 1;
+            continue;
+          }
+          if (text.charAt(c + 1) === '$') {
+            searchFrom = c + 2;
+            continue;
+          }
+        }
+        closePos = c;
+        break;
+      }
+
+      if (closePos === -1 || closePos === contentStart) {
+        parts.push({ type: 'text', value: text.slice(cursor, contentStart) });
+        cursor = contentStart;
+        continue;
+      }
+
+      var expr = text.slice(contentStart, closePos);
+      var afterClose = text.charAt(closePos + pat.close.length);
+      if (pat.open === '$' && (expr.indexOf('\n') !== -1 || looksLikeCurrency(expr, afterClose))) {
+        parts.push({ type: 'text', value: text.slice(cursor, contentStart) });
+        cursor = contentStart;
+        continue;
+      }
+
+      if (openPos > cursor) {
+        parts.push({ type: 'text', value: text.slice(cursor, openPos) });
+      }
+      parts.push({ type: 'math', value: expr.trim(), display: pat.display });
+      foundAny = true;
+      cursor = closePos + pat.close.length;
+    }
+
+    return foundAny ? parts : null;
+  }
+
+  function renderTextNodeMath(root) {
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode: function(node) {
+        if (!node.nodeValue || (node.nodeValue.indexOf('$') === -1 && node.nodeValue.indexOf('\\(') === -1 && node.nodeValue.indexOf('\\[') === -1)) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        var p = node.parentElement;
+        while (p && p !== root) {
+          if (SKIP_TAGS[p.tagName]) return NodeFilter.FILTER_REJECT;
+          if (p.classList && (p.classList.contains('katex') || p.classList.contains('math-block') || p.classList.contains('math-inline'))) {
+            return NodeFilter.FILTER_REJECT;
+          }
+          p = p.parentElement;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+
+    var textNodes = [];
+    var current;
+    while ((current = walker.nextNode())) {
+      textNodes.push(current);
+    }
+
+    for (var i = 0; i < textNodes.length; i++) {
+      var tn = textNodes[i];
+      var parts = splitTextWithMath(tn.nodeValue);
+      if (!parts) continue;
+      var frag = document.createDocumentFragment();
+      for (var j = 0; j < parts.length; j++) {
+        var part = parts[j];
+        if (part.type === 'text') {
+          frag.appendChild(document.createTextNode(part.value));
+        } else if (part.value) {
+          frag.appendChild(renderTexToNode(part.value, part.display));
+        }
+      }
+      if (tn.parentNode) {
+        tn.parentNode.replaceChild(frag, tn);
+      }
+    }
+  }
+
   function renderMath() {
     if (typeof katex === 'undefined') return;
     var nodes = document.querySelectorAll('code.language-math, code.language-katex');
@@ -669,24 +915,15 @@ $bodyHtml
       }
       var parentPre = codeEl.parentElement && codeEl.parentElement.tagName === 'PRE' ? codeEl.parentElement : null;
       var isDisplay = codeEl.classList.contains('display') || parentPre !== null;
-      var container = document.createElement(isDisplay ? 'div' : 'span');
-      container.className = isDisplay ? 'math-block' : 'math-inline';
-      try {
-        katex.render(tex, container, {
-          displayMode: isDisplay,
-          throwOnError: false,
-          strict: false,
-          trust: false
-        });
-      } catch (e) {
-        container.textContent = tex;
-      }
+      var container = renderTexToNode(tex, isDisplay);
       if (parentPre) {
         parentPre.replaceWith(container);
       } else {
         codeEl.replaceWith(container);
       }
     }
+    // Render any inline/display LaTeX left unparsed by Forgejo (e.g. hyphenated math)
+    renderTextNodeMath(document.body);
   }
 
   function reportHeight() {
@@ -703,6 +940,7 @@ $bodyHtml
 
   var imgs = document.querySelectorAll('img');
   for (var i = 0; i < imgs.length; i++) {
+    imgs[i].loading = 'eager';
     imgs[i].addEventListener('load', reportHeight);
     imgs[i].addEventListener('error', reportHeight);
   }
