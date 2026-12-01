@@ -198,3 +198,19 @@ data class CommitAuthor(
     val date: String = ""
 )
 
+@Serializable
+data class MarkupRequest(
+    @SerialName("Text") val text: String,
+    @SerialName("Mode") val mode: String = "file",
+    @SerialName("Context") val context: String = "",
+    @SerialName("BranchPath") val branchPath: String = "",
+    @SerialName("FilePath") val filePath: String = "README.md",
+    @SerialName("Wiki") val wiki: Boolean = false
+)
+
+data class ReadmeResult(
+    val fileName: String,
+    val path: String,
+    val content: String
+)
+

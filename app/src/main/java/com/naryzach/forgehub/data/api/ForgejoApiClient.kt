@@ -213,25 +213,127 @@ class ForgejoApiClient(
     }
 
     suspend fun getReadme(owner: String, repo: String, ref: String = "main"): Result<String> = withContext(Dispatchers.IO) {
-        // Try standard README.md
-        val primary = getRawFileContent(owner, repo, "README.md", ref)
-        if (primary.isSuccess && primary.getOrNull()?.isNotBlank() == true) {
-            return@withContext primary
+        getReadmeInDirectory(owner, repo, "", ref).map { it.content }
+    }
+
+    suspend fun getReadmeInDirectory(
+        owner: String,
+        repo: String,
+        directoryPath: String = "",
+        ref: String = "main",
+        entries: List<FileEntry>? = null
+    ): Result<ReadmeResult> = withContext(Dispatchers.IO) {
+        val cleanDir = directoryPath.trim('/')
+        if (entries != null) {
+            val priorityNames = listOf("readme.md", "readme.markdown", "readme.mkd", "readme.txt", "readme")
+            val matched = priorityNames.firstNotNullOfOrNull { target ->
+                entries.firstOrNull { it.type == "file" && it.name.equals(target, ignoreCase = true) }
+            } ?: return@withContext Result.failure(IOException("No README in directory"))
+
+            return@withContext getRawFileContent(owner, repo, matched.path, ref).map { content ->
+                ReadmeResult(fileName = matched.name, path = matched.path, content = content)
+            }
         }
 
-        // Try lowercase readme.md
-        val secondary = getRawFileContent(owner, repo, "readme.md", ref)
-        if (secondary.isSuccess && secondary.getOrNull()?.isNotBlank() == true) {
-            return@withContext secondary
+        val candidates = listOf("README.md", "readme.md", "Readme.md", "README.markdown", "README")
+        var firstError: Result<String>? = null
+        for (name in candidates) {
+            val fullPath = if (cleanDir.isEmpty()) name else "$cleanDir/$name"
+            val res = getRawFileContent(owner, repo, fullPath, ref)
+            if (res.isSuccess && res.getOrNull()?.isNotBlank() == true) {
+                return@withContext Result.success(
+                    ReadmeResult(fileName = name, path = fullPath, content = res.getOrNull() ?: "")
+                )
+            }
+            if (firstError == null) firstError = res
         }
 
-        // Try plain README
-        val tertiary = getRawFileContent(owner, repo, "README", ref)
-        if (tertiary.isSuccess && tertiary.getOrNull()?.isNotBlank() == true) {
-            return@withContext tertiary
-        }
+        Result.failure(firstError?.exceptionOrNull() ?: IOException("No README found"))
+    }
 
-        primary
+    suspend fun renderMarkup(
+        markdown: String,
+        owner: String,
+        repo: String,
+        ref: String = "main",
+        directoryPath: String = "",
+        fileName: String = "README.md"
+    ): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val cleanDir = directoryPath.trim('/')
+            val branchPath = if (cleanDir.isEmpty()) "branch/$ref" else "branch/$ref/$cleanDir"
+            val preprocessed = preprocessMathBlocks(markdown)
+            val payload = json.encodeToString(
+                MarkupRequest.serializer(),
+                MarkupRequest(
+                    text = preprocessed,
+                    mode = "file",
+                    context = "/$owner/$repo",
+                    branchPath = branchPath,
+                    filePath = fileName,
+                    wiki = false
+                )
+            )
+            val request = Request.Builder()
+                .url("$apiRoot/markup")
+                .header("Accept", "text/html, */*")
+                .header("Content-Type", "application/json")
+                .post(payload.toRequestBody("application/json".toMediaType()))
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    Result.failure(IOException("Server error ${response.code}: ${response.message}"))
+                } else {
+                    val rawHtml = response.body?.string() ?: ""
+                    // Strip any injected <script> tags (e.g. Cloudflare analytics beacon)
+                    val cleanHtml = SCRIPT_TAG_REGEX.replace(rawHtml, "")
+                    Result.success(cleanHtml)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    data class RawHttpResource(
+        val mimeType: String,
+        val encoding: String?,
+        val statusCode: Int,
+        val reasonPhrase: String,
+        val bytes: ByteArray
+    )
+
+    fun fetchAuthenticatedResourceSync(url: String): RawHttpResource? {
+        return try {
+            val request = Request.Builder()
+                .url(url)
+                .header("Accept", "*/*")
+                .build()
+            client.newCall(request).execute().use { response ->
+                val bytes = response.body?.bytes() ?: ByteArray(0)
+                val contentType = response.header("Content-Type") ?: "application/octet-stream"
+                val mimeType = contentType.substringBefore(';').trim().ifBlank { "application/octet-stream" }
+                val charset = contentType
+                    .split(';')
+                    .drop(1)
+                    .map { it.trim() }
+                    .firstOrNull { it.startsWith("charset=", ignoreCase = true) }
+                    ?.substringAfter('=')
+                    ?.trim()
+                RawHttpResource(
+                    mimeType = mimeType,
+                    encoding = charset,
+                    statusCode = response.code,
+                    reasonPhrase = response.message.ifBlank { "OK" },
+                    bytes = bytes
+                )
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     suspend fun getCommits(owner: String, repo: String, ref: String = "main", page: Int = 1, limit: Int = 30): Result<List<CommitSummary>> = withContext(Dispatchers.IO) {
@@ -279,8 +381,170 @@ class ForgejoApiClient(
                     Result.success(json.decodeFromString<T>(body))
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    companion object {
+        private val SCRIPT_TAG_REGEX = Regex(
+            pattern = "<script\\b[^>]*>[\\s\\S]*?</script>",
+            options = setOf(RegexOption.IGNORE_CASE)
+        )
+
+        private val LATEX_ENV_START_REGEX = Regex(
+            pattern = "^\\\\begin\\{(equation\\*?|align\\*?|aligned|gather\\*?|multline\\*?)\\}"
+        )
+
+        /**
+         * Normalizes multi-line `$$...$$`, `\[...\]`, and bare LaTeX math environments
+         * outside fenced code blocks into fenced ```math blocks so Forgejo's Goldmark
+         * preserves backslashes (`\\`, `\_`, etc.) and emits `<code class="... language-math display">`.
+         */
+        fun preprocessMathBlocks(markdown: String): String {
+            val lines = markdown.lines()
+            val out = StringBuilder(markdown.length + 64)
+            var inCodeFence = false
+            var fenceChar = '`'
+            var fenceLen = 0
+
+            var i = 0
+            while (i < lines.size) {
+                val line = lines[i]
+                val trimmed = line.trim()
+
+                // Track fenced code blocks (``` or ~~~)
+                if (!inCodeFence) {
+                    val leadingFence = trimmed.takeWhile { it == '`' || it == '~' }
+                    if (leadingFence.length >= 3 && leadingFence.all { it == leadingFence[0] }) {
+                        inCodeFence = true
+                        fenceChar = leadingFence[0]
+                        fenceLen = leadingFence.length
+                        out.append(line).append('\n')
+                        i++
+                        continue
+                    }
+                } else {
+                    val leadingFence = trimmed.takeWhile { it == fenceChar }
+                    if (leadingFence.length >= fenceLen && trimmed.all { it == fenceChar }) {
+                        inCodeFence = false
+                    }
+                    out.append(line).append('\n')
+                    i++
+                    continue
+                }
+
+                // Single-line standalone $$...$$
+                if (trimmed.startsWith("$$") && trimmed.endsWith("$$") && trimmed.length > 4) {
+                    val expr = trimmed.substring(2, trimmed.length - 2).trim()
+                    out.append("```math\n").append(expr).append("\n```\n")
+                    i++
+                    continue
+                }
+
+                // Multi-line $$ ... $$
+                if (trimmed == "$$" || (trimmed.startsWith("$$") && !trimmed.substring(2).contains("$$"))) {
+                    val mathLines = mutableListOf<String>()
+                    val firstRemainder = trimmed.removePrefix("$$").trim()
+                    if (firstRemainder.isNotEmpty()) mathLines.add(firstRemainder)
+
+                    var j = i + 1
+                    var closed = false
+                    while (j < lines.size) {
+                        val t = lines[j].trim()
+                        if (t == "$$" || t.endsWith("$$")) {
+                            val before = t.removeSuffix("$$").trim()
+                            if (before.isNotEmpty()) mathLines.add(before)
+                            closed = true
+                            break
+                        }
+                        mathLines.add(lines[j])
+                        j++
+                    }
+
+                    if (closed) {
+                        out.append("```math\n")
+                        out.append(mathLines.joinToString("\n"))
+                        out.append("\n```\n")
+                        i = j + 1
+                        continue
+                    }
+                }
+
+                // Single-line standalone \[...\]
+                if (trimmed.startsWith("\\[") && trimmed.endsWith("\\]") && trimmed.length > 4) {
+                    val expr = trimmed.substring(2, trimmed.length - 2).trim()
+                    out.append("```math\n").append(expr).append("\n```\n")
+                    i++
+                    continue
+                }
+
+                // Multi-line \[ ... \]
+                if (trimmed == "\\[" || (trimmed.startsWith("\\[") && !trimmed.contains("\\]"))) {
+                    val mathLines = mutableListOf<String>()
+                    val firstRemainder = trimmed.removePrefix("\\[").trim()
+                    if (firstRemainder.isNotEmpty()) mathLines.add(firstRemainder)
+
+                    var j = i + 1
+                    var closed = false
+                    while (j < lines.size) {
+                        val t = lines[j].trim()
+                        if (t == "\\]" || t.endsWith("\\]")) {
+                            val before = t.removeSuffix("\\]").trim()
+                            if (before.isNotEmpty()) mathLines.add(before)
+                            closed = true
+                            break
+                        }
+                        mathLines.add(lines[j])
+                        j++
+                    }
+
+                    if (closed) {
+                        out.append("```math\n")
+                        out.append(mathLines.joinToString("\n"))
+                        out.append("\n```\n")
+                        i = j + 1
+                        continue
+                    }
+                }
+
+                // Bare top-level \begin{equation|align|gather|multline}...\end{...}
+                val envMatch = LATEX_ENV_START_REGEX.find(trimmed)
+                if (envMatch != null) {
+                    val envName = envMatch.groupValues[1]
+                    val endTag = "\\end{$envName}"
+                    if (trimmed.contains(endTag)) {
+                        out.append("```math\n").append(trimmed).append("\n```\n")
+                        i++
+                        continue
+                    }
+                    val mathLines = mutableListOf(line)
+                    var j = i + 1
+                    var closed = false
+                    while (j < lines.size) {
+                        mathLines.add(lines[j])
+                        if (lines[j].trim().contains(endTag)) {
+                            closed = true
+                            break
+                        }
+                        j++
+                    }
+                    if (closed) {
+                        out.append("```math\n")
+                        out.append(mathLines.joinToString("\n"))
+                        out.append("\n```\n")
+                        i = j + 1
+                        continue
+                    }
+                }
+
+                out.append(line).append('\n')
+                i++
+            }
+
+            return out.toString()
         }
     }
 }

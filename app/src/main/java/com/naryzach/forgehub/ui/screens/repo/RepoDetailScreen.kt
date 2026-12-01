@@ -39,6 +39,7 @@ import com.naryzach.forgehub.ui.components.ReleaseCard
 import com.naryzach.forgehub.ui.theme.GitHubDarkGreen
 import com.naryzach.forgehub.ui.theme.GitHubDarkPurple
 import com.naryzach.forgehub.ui.theme.GitHubDarkRed
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -63,6 +64,7 @@ fun RepoDetailScreen(
 
     // README State
     var readmeContent by remember { mutableStateOf<String?>(null) }
+    var readmeFileName by remember { mutableStateOf("README.md") }
     var isLoadingReadme by remember { mutableStateOf(true) }
 
     // Releases State
@@ -83,20 +85,26 @@ fun RepoDetailScreen(
     // Code & Commits State
     var currentPath by remember { mutableStateOf("") }
     var fileEntries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
+    var folderReadme by remember { mutableStateOf<ReadmeResult?>(null) }
+    var isLoadingFolderReadme by remember { mutableStateOf(false) }
+    var dirLoadJob by remember { mutableStateOf<Job?>(null) }
     var commits by remember { mutableStateOf<List<CommitSummary>>(emptyList()) }
     var showCommitsView by remember { mutableStateOf(false) }
     var activeFileContent by remember { mutableStateOf<String?>(null) }
     var activeFileName by remember { mutableStateOf<String?>(null) }
+    var showRawMarkdownFile by remember { mutableStateOf(false) }
     var isLoadingCode by remember { mutableStateOf(false) }
 
     fun loadReadme() {
         isLoadingReadme = true
         scope.launch {
-            client.getReadme(owner, repoName, currentBranch).onSuccess { content ->
-                readmeContent = content
+            client.getReadmeInDirectory(owner, repoName, "", currentBranch).onSuccess { result ->
+                readmeContent = result.content
+                readmeFileName = result.fileName
                 isLoadingReadme = false
             }.onFailure {
                 readmeContent = null
+                readmeFileName = "README.md"
                 isLoadingReadme = false
             }
         }
@@ -141,12 +149,43 @@ fun RepoDetailScreen(
     }
 
     fun loadDirectory(path: String = currentPath) {
+        dirLoadJob?.cancel()
         isLoadingCode = true
         activeFileContent = null
-        scope.launch {
-            client.getDirectoryContents(owner, repoName, path, currentBranch).onSuccess {
-                fileEntries = it.sortedWith(compareBy({ entry -> if (entry.type == "dir") 0 else 1 }, { entry -> entry.name }))
+        activeFileName = null
+        showRawMarkdownFile = false
+        folderReadme = null
+        isLoadingFolderReadme = false
+
+        dirLoadJob = scope.launch {
+            client.getDirectoryContents(owner, repoName, path, currentBranch).onSuccess { entries ->
+                val sorted = entries.sortedWith(
+                    compareBy({ entry -> if (entry.type == "dir") 0 else 1 }, { entry -> entry.name.lowercase() })
+                )
+                fileEntries = sorted
                 isLoadingCode = false
+
+                val hasReadme = sorted.any { entry ->
+                    entry.type == "file" && (
+                        entry.name.equals("readme.md", ignoreCase = true) ||
+                        entry.name.equals("readme.markdown", ignoreCase = true) ||
+                        entry.name.equals("readme.mkd", ignoreCase = true) ||
+                        entry.name.equals("readme.txt", ignoreCase = true) ||
+                        entry.name.equals("readme", ignoreCase = true)
+                    )
+                }
+                if (hasReadme) {
+                    isLoadingFolderReadme = true
+                    client.getReadmeInDirectory(owner, repoName, path, currentBranch, entries = sorted)
+                        .onSuccess { readme ->
+                            folderReadme = readme
+                            isLoadingFolderReadme = false
+                        }
+                        .onFailure {
+                            folderReadme = null
+                            isLoadingFolderReadme = false
+                        }
+                }
             }.onFailure {
                 isLoadingCode = false
             }
@@ -402,7 +441,7 @@ fun RepoDetailScreen(
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = "README.md",
+                                        text = readmeFileName,
                                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                                     )
                                 }
@@ -423,7 +462,16 @@ fun RepoDetailScreen(
                                         }
                                     }
                                     !readmeContent.isNullOrBlank() -> {
-                                        MarkdownView(markdown = readmeContent ?: "")
+                                        MarkdownView(
+                                            markdown = readmeContent ?: "",
+                                            apiClient = client,
+                                            serverBaseUrl = serverAccount.cleanServerUrl,
+                                            owner = owner,
+                                            repoName = repoName,
+                                            branch = currentBranch,
+                                            directoryPath = "",
+                                            fileName = readmeFileName
+                                        )
                                     }
                                     else -> {
                                         Text(
@@ -558,6 +606,12 @@ fun RepoDetailScreen(
                             }
                         } else {
                             // File tree
+                            val isActiveFileMarkdown = activeFileName?.let { name ->
+                                name.endsWith(".md", ignoreCase = true) ||
+                                    name.endsWith(".markdown", ignoreCase = true) ||
+                                    name.endsWith(".mkd", ignoreCase = true)
+                            } == true
+
                             if (currentPath.isNotEmpty() || activeFileContent != null) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -571,6 +625,7 @@ fun RepoDetailScreen(
                                             if (activeFileContent != null) {
                                                 activeFileContent = null
                                                 activeFileName = null
+                                                showRawMarkdownFile = false
                                             } else {
                                                 val parent = currentPath.substringBeforeLast('/', "")
                                                 currentPath = parent
@@ -582,12 +637,30 @@ fun RepoDetailScreen(
                                         Icon(imageVector = Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Up folder")
                                     }
                                     Spacer(modifier = Modifier.width(8.dp))
+                                    val breadcrumbText = when {
+                                        activeFileName != null && currentPath.isNotEmpty() -> "$currentPath/$activeFileName"
+                                        activeFileName != null -> activeFileName ?: ""
+                                        else -> currentPath.ifEmpty { "root" }
+                                    }
                                     Text(
-                                        text = if (activeFileName != null) "$currentPath/$activeFileName" else currentPath.ifEmpty { "root" },
+                                        text = breadcrumbText,
                                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
                                     )
+                                    if (activeFileContent != null && isActiveFileMarkdown) {
+                                        TextButton(
+                                            onClick = { showRawMarkdownFile = !showRawMarkdownFile },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                            modifier = Modifier.height(28.dp)
+                                        ) {
+                                            Text(
+                                                text = if (showRawMarkdownFile) "Rendered" else "Raw",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+                                            )
+                                        }
+                                    }
                                 }
                             }
 
@@ -602,18 +675,31 @@ fun RepoDetailScreen(
                                         .verticalScroll(rememberScrollState())
                                         .padding(16.dp)
                                 ) {
-                                    Text(
-                                        text = activeFileContent ?: "",
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 12.sp,
-                                        lineHeight = 16.sp,
-                                        color = MaterialTheme.colorScheme.onBackground
-                                    )
+                                    if (isActiveFileMarkdown && !showRawMarkdownFile) {
+                                        MarkdownView(
+                                            markdown = activeFileContent ?: "",
+                                            apiClient = client,
+                                            serverBaseUrl = serverAccount.cleanServerUrl,
+                                            owner = owner,
+                                            repoName = repoName,
+                                            branch = currentBranch,
+                                            directoryPath = currentPath,
+                                            fileName = activeFileName ?: "README.md"
+                                        )
+                                    } else {
+                                        Text(
+                                            text = activeFileContent ?: "",
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 12.sp,
+                                            lineHeight = 16.sp,
+                                            color = MaterialTheme.colorScheme.onBackground
+                                        )
+                                    }
                                 }
                             } else {
                                 LazyColumn(
                                     modifier = Modifier.fillMaxSize(),
-                                    contentPadding = PaddingValues(vertical = 4.dp)
+                                    contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp)
                                 ) {
                                     items(fileEntries, key = { it.path }) { entry ->
                                         Row(
@@ -627,6 +713,7 @@ fun RepoDetailScreen(
                                                     } else {
                                                         scope.launch {
                                                             isLoadingCode = true
+                                                            showRawMarkdownFile = false
                                                             client.getRawFileContent(owner, repoName, entry.path, currentBranch)
                                                                 .onSuccess { content ->
                                                                     activeFileContent = content
@@ -661,6 +748,62 @@ fun RepoDetailScreen(
                                             }
                                         }
                                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                    }
+
+                                    if (isLoadingFolderReadme || folderReadme != null) {
+                                        item(key = "folder_readme_${currentPath}_${folderReadme?.fileName ?: "loading"}") {
+                                            Card(
+                                                shape = RoundedCornerShape(12.dp),
+                                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                                border = CardDefaults.outlinedCardBorder(),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                                            ) {
+                                                Column(modifier = Modifier.padding(16.dp)) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Description,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(8.dp))
+                                                        Text(
+                                                            text = folderReadme?.fileName ?: "README.md",
+                                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                                        )
+                                                    }
+
+                                                    Spacer(modifier = Modifier.height(12.dp))
+                                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                                    Spacer(modifier = Modifier.height(12.dp))
+
+                                                    val readme = folderReadme
+                                                    if (isLoadingFolderReadme && readme == null) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .height(100.dp),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            CircularProgressIndicator()
+                                                        }
+                                                    } else if (readme != null) {
+                                                        MarkdownView(
+                                                            markdown = readme.content,
+                                                            apiClient = client,
+                                                            serverBaseUrl = serverAccount.cleanServerUrl,
+                                                            owner = owner,
+                                                            repoName = repoName,
+                                                            branch = currentBranch,
+                                                            directoryPath = currentPath,
+                                                            fileName = readme.fileName
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
