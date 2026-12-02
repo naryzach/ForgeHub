@@ -38,6 +38,7 @@ class ForgejoApiClient(
         ignoreUnknownKeys = true
         isLenient = true
         coerceInputValues = true
+        encodeDefaults = true
     }
 
     private val cleanBaseUrl = baseUrl.trim().trimEnd('/')
