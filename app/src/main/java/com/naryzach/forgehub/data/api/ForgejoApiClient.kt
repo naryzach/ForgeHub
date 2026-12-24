@@ -309,10 +309,14 @@ class ForgejoApiClient(serverUrl: String, private val token: String) {
         is UnknownHostException -> "\"$host\" was not found. Check the address and the connection, for example the VPN."
         is SocketTimeoutException -> "$host does not answer."
         is ConnectException -> "$host does not answer on port ${server?.port}."
-        is SSLException -> "There is no secure connection to $host. If this server has no certificate, start its address with http://"
+        is SSLException -> "There is no secure connection to $host.$httpHint"
         is SerializationException, is IllegalArgumentException -> "ForgeHub does not understand the answer of $host."
-        else -> "The connection to $host failed."
+        else -> "The connection to $host failed.$httpHint"
     }
+
+    /** For somebody who is just typing the address. "https" is what the app assumes. */
+    private val httpHint: String get() =
+        if (token.isBlank() && server?.isHttps == true) " If this server has no certificate, start its address with http://" else ""
 
     private fun Response.text() = body?.string().orEmpty()
 

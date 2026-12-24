@@ -171,6 +171,6 @@ class ForgejoApiClientTest {
         val html = client.renderMarkup("# Quire", "ada", "quire", "main", "docs/notes.md").getOrThrow()
         assertTrue("Install" in html)
         assertTrue(html, "script" !in html && "beacon" !in html)
-        assertEquals("""{"Text":"# Quire","Mode":"file","Context":"/ada/quire","BranchPath":"branch/main/docs","FilePath":"notes.md","Wiki":false}""", server.requests.last().body.readUtf8())
+        assertEquals("""{"Text":"# Quire\n","Mode":"file","Context":"/ada/quire","BranchPath":"branch/main/docs","FilePath":"notes.md","Wiki":false}""", server.requests.last().body.readUtf8())
     }
 }

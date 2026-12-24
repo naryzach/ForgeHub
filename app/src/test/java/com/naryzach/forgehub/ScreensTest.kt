@@ -2,6 +2,7 @@ package com.naryzach.forgehub
 
 import android.app.Application
 import android.app.DownloadManager
+import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -11,6 +12,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
+import androidx.activity.ComponentDialog
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
@@ -41,6 +43,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.ConscryptMode
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowDownloadManager
 import java.io.File
 
@@ -88,7 +91,10 @@ class ScreensTest {
 
     private fun waitUntil(problem: String, condition: () -> Boolean) {
         try {
-            rule.waitUntil(problem, 10_000, condition)
+            rule.waitUntil(problem, 10_000) {
+                rule.waitForIdle()
+                condition()
+            }
         } catch (e: ComposeTimeoutException) {
             val shown = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)).fetchSemanticsNodes()
                 .flatMap { it.config[SemanticsProperties.Text] }
@@ -110,7 +116,10 @@ class ScreensTest {
 
     private fun back() {
         rule.waitForIdle()
-        scenario!!.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        scenario!!.onActivity { activity ->
+            val window = ShadowDialog.getLatestDialog()?.takeIf { it.isShowing } as? ComponentDialog
+            (window?.onBackPressedDispatcher ?: activity.onBackPressedDispatcher).onBackPressed()
+        }
         rule.waitForIdle()
     }
 
@@ -251,7 +260,9 @@ class ScreensTest {
         tapIcon("More")
         waitFor("Copy the clone address")
         picture("$look-22-menu")
-        back()
+        tap("Copy the clone address")
+        val copied = context.getSystemService(ClipboardManager::class.java).primaryClip!!.getItemAt(0).text
+        assertEquals("https://git.example.com/ada/quire.git", copied.toString())
 
         tab("Releases")
         waitFor("a new page for the settings")
