@@ -529,10 +529,11 @@ class ScreensTest {
         tell("onContentHeight", 5000)
         val density = context.resources.displayMetrics.density
         rule.waitForIdle()
-        assertEquals((5012 * density).toInt(), web.height)
+        val frame = web.parent as View // Robolectric's web view itself has no size
+        assertEquals((5012 * density).toInt(), frame.height)
         rule.onNodeWithText("Latest:", substring = true).assertIsDisplayed()
         tell("onAnchor", 3000)
-        waitUntil("The screen did not scroll") { IntArray(2).also { web.getLocationInWindow(it) }[1] < -2000 * density }
+        waitUntil("The screen did not scroll") { IntArray(2).also { frame.getLocationInWindow(it) }[1] < -2000 * density }
         tell("onContentHeight", 900_000)
         waitFor("too long for the app")
     }
