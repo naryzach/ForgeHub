@@ -23,6 +23,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.ConscryptMode
 import org.robolectric.annotation.GraphicsMode
 import java.net.ServerSocket
+import kotlin.concurrent.thread
 
 @RunWith(RobolectricTestRunner::class)
 @ConscryptMode(ConscryptMode.Mode.OFF)
@@ -101,8 +102,14 @@ class ForgejoApiClientTest {
         assertTrue(problem(ForgejoApiClient("http://no-such-server.invalid", "").getVersion()).contains("was not found"))
         val port = ServerSocket(0).use { it.localPort }
         assertTrue(problem(ForgejoApiClient("http://localhost:$port", "").getVersion()).contains("does not answer on port $port"))
-        // The address was typed without "http://".
-        assertTrue(problem(ForgejoApiClient(server.url.replace("http://", "https://"), "").getVersion()).contains("start its address with http://"))
+        // The address was typed without "http://". This is what a server without a certificate answers then.
+        ServerSocket(0).use { plain ->
+            thread {
+                plain.accept().use { it.getInputStream().read(); it.getOutputStream().write("HTTP/1.1 400 Bad Request\r\n\r\n".toByteArray()) }
+            }
+            val message = problem(ForgejoApiClient("https://localhost:${plain.localPort}", "").getVersion())
+            assertTrue(message, message.contains("start its address with http://"))
+        }
     }
 
     @Test

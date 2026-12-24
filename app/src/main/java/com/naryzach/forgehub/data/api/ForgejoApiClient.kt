@@ -307,7 +307,7 @@ class ForgejoApiClient(serverUrl: String, private val token: String) {
 
     private fun inWords(e: Exception): String = when (e) {
         is UnknownHostException -> "\"$host\" was not found. Check the address and the connection, for example the VPN."
-        is SocketTimeoutException -> "$host does not answer."
+        is SocketTimeoutException -> "$host does not answer.$httpHint"
         is ConnectException -> "$host does not answer on port ${server?.port}."
         is SSLException -> "There is no secure connection to $host.$httpHint"
         is SerializationException, is IllegalArgumentException -> "ForgeHub does not understand the answer of $host."
