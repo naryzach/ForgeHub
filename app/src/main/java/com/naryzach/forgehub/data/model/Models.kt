@@ -20,6 +20,7 @@ data class Repository(
     val description: String? = null,
     val private: Boolean = false,
     val fork: Boolean = false,
+    val empty: Boolean = false,
     @SerialName("stars_count") val starsCount: Int = 0,
     @SerialName("forks_count") val forksCount: Int = 0,
     @SerialName("watchers_count") val watchersCount: Int = 0,
@@ -27,7 +28,11 @@ data class Repository(
     @SerialName("open_pr_counter") val openPrCount: Int = 0,
     @SerialName("release_counter") val releaseCount: Int = 0,
     @SerialName("default_branch") val defaultBranch: String = "main",
+    @SerialName("has_issues") val hasIssues: Boolean = true,
+    @SerialName("has_pull_requests") val hasPullRequests: Boolean = true,
+    @SerialName("has_releases") val hasReleases: Boolean = true,
     @SerialName("html_url") val htmlUrl: String = "",
+    @SerialName("clone_url") val cloneUrl: String = "",
     @SerialName("updated_at") val updatedAt: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
     val owner: User? = null
@@ -121,28 +126,21 @@ data class Branch(
 )
 
 @Serializable
-data class Tag(
-    val name: String = "",
-    val message: String? = null
-)
-
-@Serializable
 data class FileEntry(
     val name: String = "",
     val path: String = "",
     val sha: String = "",
     val type: String = "file", // "file", "dir", "submodule", "symlink"
     val size: Long = 0,
-    val content: String? = null,
-    val encoding: String? = null,
-    @SerialName("download_url") val downloadUrl: String? = null,
+    /** Where a symlink leads to. */
+    val target: String? = null,
     @SerialName("html_url") val htmlUrl: String? = null
 )
 
 @Serializable
 data class CreateTokenRequest(
     val name: String,
-    val scopes: List<String> = listOf("read:repository", "read:user")
+    val scopes: List<String>
 )
 
 @Serializable
@@ -165,16 +163,19 @@ data class ServerAccount(
 ) {
     val cleanServerUrl: String get() = serverUrl.trim().trimEnd('/')
     val hostDisplayName: String get() = cleanServerUrl.removePrefix("https://").removePrefix("http://")
+
+    /** Without the token, so that it cannot end up in a log. */
+    override fun toString() = "$username on $serverUrl"
 }
 
 enum class RepoSort(val displayName: String) {
-    RECENTLY_UPDATED("Recently Updated"),
+    RECENTLY_UPDATED("Last updated"),
     NAME_ASC("Name (A–Z)"),
     NAME_DESC("Name (Z–A)"),
-    NEWEST("Newest Created"),
-    OLDEST("Oldest Created"),
-    MOST_STARS("Most Stars"),
-    MOST_RELEASES("Most Releases")
+    NEWEST("Newest"),
+    OLDEST("Oldest"),
+    MOST_STARS("Most stars"),
+    MOST_RELEASES("Most releases")
 }
 
 @Serializable
@@ -208,9 +209,5 @@ data class MarkupRequest(
     @SerialName("Wiki") val wiki: Boolean = false
 )
 
-data class ReadmeResult(
-    val fileName: String,
-    val path: String,
-    val content: String
-)
-
+/** A text file with what the server made of it, if it is Markdown and the server answered. */
+data class Document(val name: String, val path: String, val text: String, val html: String? = null)

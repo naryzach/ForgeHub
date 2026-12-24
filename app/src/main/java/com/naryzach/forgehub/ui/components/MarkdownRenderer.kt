@@ -1,163 +1,114 @@
 package com.naryzach.forgehub.ui.components
 
 import android.annotation.SuppressLint
-import android.content.Intent
-import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 import android.view.View
-import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
-import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.naryzach.forgehub.data.api.ForgejoApiClient
+import com.naryzach.forgehub.data.model.Document
+import kotlinx.coroutines.launch
 import java.io.ByteArrayInputStream
-import java.net.URLEncoder
 
 private const val ASSET_PREFIX = "/__forgehub_assets__/katex/"
-private val FORGEJO_MEDIA_PATH_REGEX = Regex(
-    "^/([^/]+)/([^/]+)/(?:media|raw)/(?:branch|tag|commit)/([^/]+)/(.+)$"
-)
+
+/** Compose cannot measure anything much higher than this many pixels. */
+private const val MAX_HEIGHT_PX = 200_000
+
 private val LAZY_LOADING_ATTR_REGEX = Regex(
     pattern = "\\bloading\\s*=\\s*([\"'])lazy\\1",
     options = setOf(RegexOption.IGNORE_CASE)
 )
 
+/** A document as the server shows it in the browser, or with simple formatting if it did not render it. */
 @Composable
 fun MarkdownView(
-    markdown: String,
-    modifier: Modifier = Modifier,
-    apiClient: ForgejoApiClient? = null,
-    serverBaseUrl: String = "",
-    repoHtmlUrl: String = "",
-    owner: String = "",
-    repoName: String = "",
-    branch: String = "main",
-    directoryPath: String = "",
-    fileName: String = "README.md"
-) {
-    if (apiClient != null && serverBaseUrl.isNotBlank() && owner.isNotBlank() && repoName.isNotBlank()) {
-        var renderedHtml by remember(markdown, serverBaseUrl, owner, repoName, branch, directoryPath, fileName) {
-            mutableStateOf<String?>(null)
-        }
-        var renderFailed by remember(markdown, serverBaseUrl, owner, repoName, branch, directoryPath, fileName) {
-            mutableStateOf(false)
-        }
-
-        LaunchedEffect(markdown, serverBaseUrl, owner, repoName, branch, directoryPath, fileName) {
-            renderFailed = false
-            renderedHtml = null
-            apiClient.renderMarkup(
-                markdown = markdown,
-                owner = owner,
-                repo = repoName,
-                ref = branch,
-                directoryPath = directoryPath,
-                fileName = fileName
-            ).onSuccess { html ->
-                renderedHtml = html
-            }.onFailure {
-                renderFailed = true
-            }
-        }
-
-        when {
-            renderedHtml != null -> {
-                RichHtmlMarkdownWebView(
-                    bodyHtml = renderedHtml ?: "",
-                    apiClient = apiClient,
-                    serverBaseUrl = serverBaseUrl,
-                    repoHtmlUrl = repoHtmlUrl,
-                    owner = owner,
-                    repoName = repoName,
-                    branch = branch,
-                    directoryPath = directoryPath,
-                    modifier = modifier
-                )
-            }
-            renderFailed -> {
-                PlainMarkdownFallback(markdown = markdown, modifier = modifier)
-            }
-            else -> {
-                Box(
-                    modifier = modifier
-                        .fillMaxWidth()
-                        .height(80.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
-                }
-            }
-        }
-    } else {
-        PlainMarkdownFallback(markdown = markdown, modifier = modifier)
-    }
-}
-
-private class MarkdownHeightBridge(
-    private val mainHandler: Handler,
-    private val onHeightChanged: (Int) -> Unit
-) {
-    @JavascriptInterface
-    @Suppress("unused")
-    fun onContentHeight(heightCssPx: Int) {
-        if (heightCssPx > 0) {
-            mainHandler.post { onHeightChanged(heightCssPx) }
-        }
-    }
-}
-
-@SuppressLint("SetJavaScriptEnabled")
-@Composable
-private fun RichHtmlMarkdownWebView(
-    bodyHtml: String,
-    apiClient: ForgejoApiClient,
-    serverBaseUrl: String,
+    document: Document,
+    client: ForgejoApiClient,
     repoHtmlUrl: String,
     owner: String,
     repoName: String,
     branch: String,
-    directoryPath: String,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
+    if (document.html == null) {
+        PlainMarkdown(document.text, modifier)
+    } else {
+        RichHtmlMarkdownWebView(document.html, client, repoHtmlUrl, owner, repoName, branch, document.path.substringBeforeLast('/', ""), modifier)
+    }
+}
+
+private class PageBridge(private val onHeight: (Int) -> Unit, private val onAnchor: (Int) -> Unit) {
+    private val main = Handler(Looper.getMainLooper())
+
+    @JavascriptInterface
+    fun onContentHeight(heightCssPx: Int) {
+        if (heightCssPx > 0) main.post { onHeight(heightCssPx) }
+    }
+
+    /** The page is as high as its text, so the list around it has to scroll. */
+    @JavascriptInterface
+    fun onAnchor(topCssPx: Int) {
+        main.post { onAnchor.invoke(topCssPx) }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun RichHtmlMarkdownWebView(
+    bodyHtml: String,
+    client: ForgejoApiClient,
+    repoHtmlUrl: String,
+    owner: String,
+    repoName: String,
+    branch: String,
+    folder: String,
+    modifier: Modifier = Modifier
+) {
     val colorScheme = MaterialTheme.colorScheme
     val isDark = colorScheme.surface.luminance() < 0.5f
-    val mainHandler = remember { Handler(Looper.getMainLooper()) }
-
-    val cleanServerBase = remember(serverBaseUrl) { serverBaseUrl.trim().trimEnd('/') }
-    val serverUri = remember(cleanServerBase) { runCatching { Uri.parse(cleanServerBase) }.getOrNull() }
-    val canonicalUri = remember(repoHtmlUrl) {
-        if (repoHtmlUrl.isBlank()) null else runCatching { Uri.parse(repoHtmlUrl.trim()) }.getOrNull()
-    }
+    val density = LocalDensity.current.density
+    val scope = rememberCoroutineScope()
+    val place = remember { BringIntoViewRequester() }
+    val uriHandler by rememberUpdatedState(LocalUriHandler.current)
 
     val fullHtml = remember(bodyHtml, colorScheme, isDark) {
         buildHtmlDocument(
@@ -171,38 +122,10 @@ private fun RichHtmlMarkdownWebView(
         )
     }
 
-    var contentHeightDp by remember(fullHtml) { mutableStateOf(120.dp) }
-    val latestOnHeight = rememberUpdatedState<(Int) -> Unit> { px ->
-        val next = (px + 12).coerceAtLeast(40).dp
-        if (next != contentHeightDp) {
-            contentHeightDp = next
-        }
-    }
-
-    val bridge = remember {
-        MarkdownHeightBridge(mainHandler) { px -> latestOnHeight.value(px) }
-    }
-
-    val currentClient = rememberUpdatedState(apiClient)
-    val currentServerBase = rememberUpdatedState(cleanServerBase)
-    val currentServerUri = rememberUpdatedState(serverUri)
-    val currentCanonicalUri = rememberUpdatedState(canonicalUri)
-    val currentOwner = rememberUpdatedState(owner)
-    val currentRepo = rememberUpdatedState(repoName)
-    val currentBranch = rememberUpdatedState(branch)
-
-    val dirSegment = remember(directoryPath) {
-        directoryPath.trim('/').let { if (it.isEmpty()) "" else "$it/" }
-    }
-    val baseUrl = remember(cleanServerBase, owner, repoName, branch, dirSegment) {
-        if (cleanServerBase.isNotEmpty() && owner.isNotEmpty() && repoName.isNotEmpty()) {
-            "$cleanServerBase/$owner/$repoName/media/branch/$branch/$dirSegment"
-        } else if (cleanServerBase.isNotEmpty()) {
-            "$cleanServerBase/"
-        } else {
-            "https://forgehub.local/"
-        }
-    }
+    var heightCssPx by remember(fullHtml) { mutableIntStateOf(120) }
+    val showHeight by rememberUpdatedState<(Int) -> Unit> { heightCssPx = (it + 12).coerceAtLeast(40) }
+    val maxHeight = (MAX_HEIGHT_PX / density).toInt()
+    val baseUrl = remember(client, owner, repoName, branch, folder) { client.baseUrl(owner, repoName, branch, folder) }
 
     AndroidView(
         factory = { ctx ->
@@ -226,109 +149,31 @@ private fun RichHtmlMarkdownWebView(
                     displayZoomControls = false
                 }
 
+                val bridge = PageBridge(
+                    onHeight = { showHeight(it) },
+                    onAnchor = { top ->
+                        val y = top * density
+                        val half = ctx.resources.displayMetrics.heightPixels / 2f
+                        scope.launch { place.bringIntoView(Rect(0f, y, 1f, y + half)) }
+                    }
+                )
                 addJavascriptInterface(bridge, "ForgeHubBridge")
 
-                webChromeClient = object : WebChromeClient() {
-                    override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-                        if (consoleMessage != null) {
-                            Log.d(
-                                "ForgeHubWebView",
-                                "[${consoleMessage.messageLevel()}] ${consoleMessage.message()} (line ${consoleMessage.lineNumber()})"
-                            )
-                        }
-                        return true
-                    }
-                }
-
                 webViewClient = object : WebViewClient() {
-                    override fun shouldInterceptRequest(
-                        view: WebView?,
-                        request: WebResourceRequest?
-                    ): WebResourceResponse? {
-                        val reqUri = request?.url ?: return null
-                        val path = reqUri.path ?: ""
-
-                        // 1. Serve bundled offline KaTeX JS / CSS / woff2 fonts from APK assets
-                        if (path.startsWith(ASSET_PREFIX)) {
-                            val rel = path.removePrefix(ASSET_PREFIX)
-                            if (rel.contains("..")) return null
-                            return runCatching {
-                                val stream = ctx.assets.open("katex/$rel")
-                                val mime = when {
-                                    rel.endsWith(".css", ignoreCase = true) -> "text/css"
-                                    rel.endsWith(".js", ignoreCase = true) -> "application/javascript"
-                                    rel.endsWith(".woff2", ignoreCase = true) -> "font/woff2"
-                                    rel.endsWith(".woff", ignoreCase = true) -> "font/woff"
-                                    rel.endsWith(".ttf", ignoreCase = true) -> "font/ttf"
-                                    else -> "application/octet-stream"
-                                }
-                                val encoding = if (mime.startsWith("text/") || mime == "application/javascript") "UTF-8" else null
-                                WebResourceResponse(
-                                    mime,
-                                    encoding,
-                                    200,
-                                    "OK",
-                                    mapOf("Access-Control-Allow-Origin" to "*"),
-                                    stream
-                                )
-                            }.getOrNull()
-                        }
-
-                        // 2. Authenticate requests targeting the active Forgejo server OR its canonical ROOT_URL host
-                        val isForgejoHost = isSameOrigin(reqUri, currentServerUri.value) ||
-                            isSameOrigin(reqUri, currentCanonicalUri.value)
-
-                        if (isForgejoHost) {
-                            val resolvedApiUrl = resolveAuthenticatedForgejoUrl(
-                                reqUri = reqUri,
-                                serverBase = currentServerBase.value,
-                                currentOwner = currentOwner.value,
-                                currentRepo = currentRepo.value,
-                                currentBranch = currentBranch.value
-                            )
-                            var resource = currentClient.value.fetchAuthenticatedResourceSync(resolvedApiUrl)
-                            if ((resource == null || resource.statusCode >= 400) && resolvedApiUrl.contains("/api/v1/repos/") && resolvedApiUrl.contains("/media/")) {
-                                val rawFallbackUrl = resolvedApiUrl.replaceFirst("/media/", "/raw/")
-                                val fallback = currentClient.value.fetchAuthenticatedResourceSync(rawFallbackUrl)
-                                if (fallback != null && fallback.statusCode in 200..299) {
-                                    resource = fallback
-                                }
-                            }
-                            if (resource == null) return null
-
-                            val mime = if (
-                                path.endsWith(".svg", ignoreCase = true) &&
-                                !resource.mimeType.contains("svg", ignoreCase = true)
-                            ) {
-                                "image/svg+xml"
-                            } else {
-                                resource.mimeType
-                            }
-
-                            return WebResourceResponse(
-                                mime,
-                                resource.encoding,
-                                resource.statusCode,
-                                resource.reasonPhrase,
-                                mapOf("Access-Control-Allow-Origin" to "*"),
-                                ByteArrayInputStream(resource.bytes)
-                            )
-                        }
-
-                        return null
+                    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                        val path = request.url.path.orEmpty()
+                        if (path.startsWith(ASSET_PREFIX)) return bundled(ctx, path.removePrefix(ASSET_PREFIX))
+                        val picture = client.fetchPicture(request.url.toString(), repoHtmlUrl, branch) ?: return null
+                        return WebResourceResponse(
+                            picture.mimeType, picture.encoding, picture.statusCode, picture.reasonPhrase,
+                            mapOf("Access-Control-Allow-Origin" to "*"), ByteArrayInputStream(picture.bytes)
+                        )
                     }
 
-                    override fun shouldOverrideUrlLoading(
-                        view: WebView?,
-                        request: WebResourceRequest?
-                    ): Boolean {
-                        val url = request?.url?.toString() ?: return false
-                        if (url.startsWith("#")) return false
-                        if (url.startsWith("http://") || url.startsWith("https://") || url.startsWith("mailto:")) {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                            }
-                            return true
+                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                        val url = request.url.toString()
+                        if (request.url.scheme in setOf("http", "https", "mailto")) {
+                            uriHandler.openUri(client.onThisServer(url, repoHtmlUrl))
                         }
                         return true
                     }
@@ -342,68 +187,36 @@ private fun RichHtmlMarkdownWebView(
                 webView.loadDataWithBaseURL(baseUrl, fullHtml, "text/html", "UTF-8", null)
             }
         },
+        onRelease = { it.destroy() },
         modifier = modifier
             .fillMaxWidth()
-            .height(contentHeightDp)
+            .height(heightCssPx.coerceAtMost(maxHeight).dp)
+            .bringIntoViewRequester(place)
     )
+    if (heightCssPx > maxHeight) {
+        Text(
+            text = "This text is too long for the app. Open it in the browser to read the rest.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 12.dp)
+        )
+    }
 }
 
-private fun isSameOrigin(a: Uri, b: Uri?): Boolean {
-    if (b == null) return false
-    return a.host.equals(b.host, ignoreCase = true) && effectivePort(a) == effectivePort(b)
-}
-
-/**
- * Translates Forgejo web media/raw URLs (which require browser cookies for private repos)
- * to the token-authenticated REST API `/api/v1/repos/{owner}/{repo}/media/{path}?ref={ref}`,
- * and rewrites any other canonical-host Forgejo URLs (e.g. `/attachments/...`, `/avatars/...`)
- * onto `serverBase` so requests work over Tailnet or alternate domains.
- */
-private fun resolveAuthenticatedForgejoUrl(
-    reqUri: Uri,
-    serverBase: String,
-    currentOwner: String,
-    currentRepo: String,
-    currentBranch: String
-): String {
-    val encodedPath = reqUri.encodedPath ?: return reqUri.toString()
-
-    // Exact match for current repo + branch (handles branch names containing '/')
-    val mediaPrefix = "/$currentOwner/$currentRepo/media/branch/$currentBranch/"
-    val rawPrefix = "/$currentOwner/$currentRepo/raw/branch/$currentBranch/"
-    val matchedCurrentPrefix = when {
-        encodedPath.startsWith(mediaPrefix) -> mediaPrefix
-        encodedPath.startsWith(rawPrefix) -> rawPrefix
-        else -> null
+/** The formula display comes with the app, so that it works without the internet. */
+private fun bundled(context: android.content.Context, name: String): WebResourceResponse? {
+    if (".." in name) return null
+    val type = when (name.substringAfterLast('.').lowercase()) {
+        "css" -> "text/css"
+        "js" -> "application/javascript"
+        "woff2" -> "font/woff2"
+        "woff" -> "font/woff"
+        "ttf" -> "font/ttf"
+        else -> "application/octet-stream"
     }
-    if (matchedCurrentPrefix != null) {
-        val filePath = encodedPath.removePrefix(matchedCurrentPrefix)
-        val encodedRef = URLEncoder.encode(currentBranch, "UTF-8")
-        return "$serverBase/api/v1/repos/$currentOwner/$currentRepo/media/$filePath?ref=$encodedRef"
-    }
-
-    // General match for other repos / tags / commits on the same Forgejo server
-    val m = FORGEJO_MEDIA_PATH_REGEX.matchEntire(encodedPath)
-    if (m != null) {
-        val owner = m.groupValues[1]
-        val repo = m.groupValues[2]
-        val ref = m.groupValues[3]
-        val filePath = m.groupValues[4]
-        return "$serverBase/api/v1/repos/$owner/$repo/media/$filePath?ref=$ref"
-    }
-
-    // Fallback: rewrite origin onto the active serverBase while keeping path & query
-    val query = reqUri.encodedQuery?.let { "?$it" } ?: ""
-    return "$serverBase$encodedPath$query"
-}
-
-private fun effectivePort(uri: Uri): Int {
-    if (uri.port != -1) return uri.port
-    return when (uri.scheme?.lowercase()) {
-        "https" -> 443
-        "http" -> 80
-        else -> -1
-    }
+    val stream = runCatching { context.assets.open("katex/$name") }.getOrNull() ?: return null
+    val encoding = if (type.startsWith("font/")) null else "UTF-8"
+    return WebResourceResponse(type, encoding, 200, "OK", mapOf("Access-Control-Allow-Origin" to "*"), stream)
 }
 
 private fun Color.toHexCss(): String {
@@ -411,7 +224,7 @@ private fun Color.toHexCss(): String {
     return String.format("#%06X", rgb)
 }
 
-private fun buildHtmlDocument(
+internal fun buildHtmlDocument(
     bodyHtml: String,
     textHex: String,
     mutedTextHex: String,
@@ -934,6 +747,18 @@ $eagerBodyHtml
     }
   }
 
+  document.addEventListener('click', function(e) {
+    var link = e.target.closest ? e.target.closest('a[href^="#"]') : null;
+    if (!link) return;
+    e.preventDefault();
+    var name = link.getAttribute('href').slice(1);
+    try { name = decodeURIComponent(name); } catch (_) {}
+    var target = document.getElementById('user-content-' + name) || document.getElementById(name) || document.getElementsByName(name)[0];
+    if (target && window.ForgeHubBridge) {
+      window.ForgeHubBridge.onAnchor(Math.round(target.getBoundingClientRect().top + window.scrollY));
+    }
+  });
+
   wrapTables();
   renderMath();
   reportHeight();
@@ -965,8 +790,9 @@ $eagerBodyHtml
 </html>"""
 }
 
+/** Headings, lists, code, quotes and links, without the help of the server. */
 @Composable
-private fun PlainMarkdownFallback(
+fun PlainMarkdown(
     markdown: String,
     modifier: Modifier = Modifier
 ) {
@@ -1045,12 +871,13 @@ private fun PlainMarkdownFallback(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .height(IntrinsicSize.Min)
                             .padding(vertical = 4.dp)
                     ) {
                         Box(
                             modifier = Modifier
                                 .width(3.dp)
-                                .height(22.dp)
+                                .fillMaxHeight()
                                 .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp))
                         )
                         Spacer(modifier = Modifier.width(8.dp))
@@ -1074,7 +901,7 @@ private fun PlainMarkdownFallback(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = (indent * 6 + 4).dp)
+                            .padding(start = (indent * 6 + 4).coerceAtMost(48).dp)
                     ) {
                         Text(
                             text = "•",
@@ -1156,52 +983,29 @@ fun CodeBlock(
     }
 }
 
-fun parseInlineFormatting(text: String): AnnotatedString {
-    return buildAnnotatedString {
-        var cursor = 0
-        while (cursor < text.length) {
-            when {
-                text[cursor] == '`' -> {
-                    val end = text.indexOf('`', cursor + 1)
-                    if (end != -1) {
-                        pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold))
-                        append(text.substring(cursor + 1, end))
-                        pop()
-                        cursor = end + 1
-                    } else {
-                        append('`')
-                        cursor++
-                    }
-                }
-                text.startsWith("**", cursor) -> {
-                    val end = text.indexOf("**", cursor + 2)
-                    if (end != -1) {
-                        pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
-                        append(text.substring(cursor + 2, end))
-                        pop()
-                        cursor = end + 2
-                    } else {
-                        append("**")
-                        cursor += 2
-                    }
-                }
-                text[cursor] == '*' -> {
-                    val end = text.indexOf('*', cursor + 1)
-                    if (end != -1) {
-                        pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
-                        append(text.substring(cursor + 1, end))
-                        pop()
-                        cursor = end + 1
-                    } else {
-                        append('*')
-                        cursor++
-                    }
-                }
-                else -> {
-                    append(text[cursor])
-                    cursor++
-                }
-            }
+private val INLINE = Regex(
+    "`([^`]+)`" + // 1 code
+        "|!\\[([^\\]]*)\\]\\([^)]*\\)" + // 2 text of a picture
+        "|\\[([^\\]]+)\\]\\((https?://[^)\\s]+)[^)]*\\)" + // 3 and 4 link
+        "|\\*\\*(?!\\s)(.+?)(?<!\\s)\\*\\*" + // 5 bold
+        "|\\*(?![\\s*])([^*]+?)(?<!\\s)\\*" // 6 italic
+)
+
+fun parseInlineFormatting(text: String): AnnotatedString = buildAnnotatedString {
+    var end = 0
+    for (match in INLINE.findAll(text)) {
+        append(text.substring(end, match.range.first))
+        end = match.range.last + 1
+        val (code, picture, linkText, link, bold, italic) = match.destructured
+        when {
+            code.isNotEmpty() -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold)) { append(code) }
+            link.isNotEmpty() -> withLink(LinkAnnotation.Url(link, LINK_STYLE)) { append(linkText) }
+            bold.isNotEmpty() -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(bold) }
+            italic.isNotEmpty() -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(italic) }
+            else -> append(picture)
         }
     }
+    append(text.substring(end))
 }
+
+private val LINK_STYLE = TextLinkStyles(SpanStyle(textDecoration = TextDecoration.Underline))

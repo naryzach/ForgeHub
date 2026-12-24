@@ -7,27 +7,28 @@
 ## Features
 
 * **Releases & Binary Asset Downloader (Priority Feature):**
-  * Displays repository releases with version tags, "Latest", and "Pre-release" chips.
+  * Displays repository releases with version tags, "Latest", "Pre-release" and "Draft" chips.
   * Formatted release notes and changelog markdown.
   * Direct downloads for release assets (APKs, ZIPs, EXEs, tarballs, mapping files) via Android's native `DownloadManager` with notification progress.
   * Downloaded `.apk` assets are saved to Downloads; tap the finished-download notification to open the installer (Android may ask you to allow installs the first time).
 * **Repositories Explorer:**
-  * Fast search and filter across all repositories, forks, and private repos.
+  * Filters for sources and forks, seven ways to sort, and a search over the whole server.
   * Direct "Releases" shortcut button on every repository card.
-  * Star, fork, and watcher counters with default branch indicators.
+  * The list, the search and the scroll position stay when you come back from a repository.
 * **Issues & Pull Requests:**
   * Open / Closed / Merged state filters.
-  * Author, comments count, label pills with custom colors.
+  * Author, date, number of comments, labels with their colors. A tap opens the page in the browser.
 * **Code & Directory Browser:**
   * Branch switcher and directory tree explorer.
-  * Syntax-formatted file viewer for source files and raw assets.
+  * Viewer for text files with line numbers, for pictures and for Markdown as the server renders it. Everything else can be downloaded.
 * **Modern GitHub-inspired Aesthetic:**
   * GitHub Dark and Light themes with Material 3 styling.
   * Native Jetpack Compose UI with smooth navigation and transitions.
 * **Privacy & Security:**
   * Direct communication with your Forgejo REST API (`/api/v1/`).
   * No intermediary backend, analytics, or third-party trackers.
-  * Personal Access Tokens are kept in the app's private storage (Jetpack DataStore). They are not encrypted on the device itself, but the app is excluded from Android backups and device transfers, and the token is only ever sent to the Forgejo server you signed in to.
+  * Signing in with a password lets the server make a token with read rights only (`read:repository`, `read:user`, `read:issue`). The password is not kept.
+  * Tokens are encrypted with a key of the Android Keystore, excluded from backups and device transfers, and only sent to the Forgejo server you signed in to.
   * Plain `http://` servers are allowed (for example a server reached over a VPN); prefer `https://` for anything on the internet.
 
 ---
@@ -48,6 +49,9 @@
 ```bash
 # Debug APK
 ./gradlew :app:assembleDebug
+
+# Tests, with a pretend Forgejo on this computer. Pictures of all screens go to app/build/screens.
+./gradlew :app:testDebugUnitTest
 
 # Output APK location:
 # app/build/outputs/apk/debug/app-debug.apk
