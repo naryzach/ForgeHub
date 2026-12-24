@@ -15,8 +15,9 @@ import java.time.LocalDateTime
 import java.time.temporal.ChronoUnit
 
 /** What was typed stays when the phone is turned, and is never written to its storage. */
-class LoginViewModel(private val accounts: AuthPreferences) : ViewModel() {
-    var address by mutableStateOf("")
+/** @param known The address of a server to sign in to again. */
+class LoginViewModel(private val accounts: AuthPreferences, known: String = "") : ViewModel() {
+    var address by mutableStateOf(known)
     var username by mutableStateOf("")
     var password by mutableStateOf("")
     var code by mutableStateOf("")
@@ -35,6 +36,10 @@ class LoginViewModel(private val accounts: AuthPreferences) : ViewModel() {
         private set
     var isDone by mutableStateOf(false)
         private set
+
+    init {
+        if (known.isNotEmpty()) connect()
+    }
 
     fun clearError() {
         error = null
@@ -81,7 +86,14 @@ class LoginViewModel(private val accounts: AuthPreferences) : ViewModel() {
             error = "Paste the token first."
             return
         }
-        attempt { finish(url, token.trim()) }
+        attempt {
+            try {
+                finish(url, token.trim())
+            } catch (e: ForgejoException) {
+                if (e.code == 401) throw ForgejoException("The server does not accept this token. Is it complete?", e.code)
+                throw e
+            }
+        }
     }
 
     /** Only an account that works is saved, under the name the server uses for it. */

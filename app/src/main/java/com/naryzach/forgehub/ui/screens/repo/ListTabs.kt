@@ -52,7 +52,7 @@ fun IssuesTab(viewModel: RepoViewModel, repo: Repository) {
             state = if (isOpen) "Open" else "Closed",
             color = if (isOpen) MaterialTheme.colorScheme.open else MaterialTheme.colorScheme.merged,
             title = "#${issue.number} ${issue.title}",
-            facts = listOf(issue.user?.login.orEmpty(), formatDate(issue.createdAt), count(issue.comments, "comment")),
+            facts = listOf(issue.user?.login.orEmpty(), formatDate(issue.createdAt), if (issue.comments > 0) count(issue.comments, "comment") else ""),
             labels = issue.labels,
             onClick = { uriHandler.openUri(viewModel.webUrl(issue.htmlUrl)) }
         )

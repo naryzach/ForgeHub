@@ -294,7 +294,7 @@ class ForgejoApiClient(serverUrl: String, private val token: String) {
                 needsCode -> "Enter the current code of your authenticator app."
                 isSigningIn && "security key" in said.lowercase() -> "This account uses a security key. Sign in with a token instead."
                 isSigningIn && response.code in listOf(401, 403, 404) -> "The user name or the password is wrong. If you sign in through another service or with a passkey, use a token instead."
-                response.code == 401 -> "$host does not accept the token anymore. Add the server again to sign in."
+                response.code == 401 -> "$host does not accept the token anymore. Please sign in again."
                 response.code == 403 -> "This token may not read this" + (if (said.isEmpty()) "." else " ($said).")
                 response.code == 404 -> "Not found. It was deleted or renamed, or this account may not see it."
                 response.code == 429 -> "$host asks to wait a moment before the next try."

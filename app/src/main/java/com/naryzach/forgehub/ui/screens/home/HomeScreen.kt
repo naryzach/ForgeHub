@@ -39,6 +39,7 @@ fun HomeScreen(
     onRepoClick: (owner: String, repo: String, releases: Boolean) -> Unit,
     onSelectAccount: (String) -> Unit,
     onAddAccount: () -> Unit,
+    onSignInAgain: () -> Unit,
     onSignOut: (String) -> Unit,
     onSettingsClick: () -> Unit
 ) {
@@ -106,11 +107,13 @@ fun HomeScreen(
             }
 
             val error = viewModel.error
+            val action = if (viewModel.needsSignIn) "Sign in" else "Try again"
+            val onAction: () -> Unit = if (viewModel.needsSignIn) onSignInAgain else viewModel::refresh
             when {
-                repos == null && error != null -> Message(error, onRetry = viewModel::refresh)
+                repos == null && error != null -> Message(error, action = action, onRetry = onAction)
                 repos == null -> Busy()
                 else -> {
-                    if (error != null) ErrorCard(error, Modifier.padding(bottom = 8.dp), onRetry = viewModel::refresh)
+                    if (error != null) ErrorCard(error, Modifier.padding(bottom = 8.dp), action, onAction)
                     if (viewModel.shown.isEmpty()) {
                         Message(
                             when {

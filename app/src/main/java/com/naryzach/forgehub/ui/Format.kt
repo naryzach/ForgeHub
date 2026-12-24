@@ -13,11 +13,11 @@ fun epochSeconds(date: String?): Long = try {
     0
 }
 
-/** The day at the place where the phone is, or nothing if there is none. */
+/** The day at the place where the phone is, or nothing if there is none. It stays on one line. */
 fun formatDate(date: String?): String {
     if (epochSeconds(date) == 0L) return ""
     return OffsetDateTime.parse(date!!.trim()).atZoneSameInstant(ZoneId.systemDefault())
-        .format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
+        .format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)).replace(' ', '\u00A0')
 }
 
 fun count(n: Int, one: String, many: String = one + "s"): String = "$n ${if (n == 1) one else many}"

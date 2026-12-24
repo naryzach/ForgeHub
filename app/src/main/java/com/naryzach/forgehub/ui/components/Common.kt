@@ -43,7 +43,7 @@ fun Busy(modifier: Modifier = Modifier.fillMaxSize()) {
 
 /** One sentence in the middle, with a button if trying again can help. */
 @Composable
-fun Message(text: String, modifier: Modifier = Modifier.fillMaxSize(), onRetry: (() -> Unit)? = null) {
+fun Message(text: String, modifier: Modifier = Modifier.fillMaxSize(), action: String = "Try again", onRetry: (() -> Unit)? = null) {
     Column(
         modifier = modifier.verticalScroll(rememberScrollState()).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -57,14 +57,14 @@ fun Message(text: String, modifier: Modifier = Modifier.fillMaxSize(), onRetry: 
         )
         if (onRetry != null) {
             Spacer(modifier = Modifier.height(12.dp))
-            Button(onClick = onRetry) { Text("Try again") }
+            Button(onClick = onRetry) { Text(action) }
         }
     }
 }
 
 /** A problem above something that can still be read. */
 @Composable
-fun ErrorCard(text: String, modifier: Modifier = Modifier, onRetry: (() -> Unit)? = null) {
+fun ErrorCard(text: String, modifier: Modifier = Modifier, action: String = "Try again", onRetry: (() -> Unit)? = null) {
     Surface(
         color = MaterialTheme.colorScheme.errorContainer,
         contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -75,7 +75,7 @@ fun ErrorCard(text: String, modifier: Modifier = Modifier, onRetry: (() -> Unit)
             Text(text = text, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f).padding(vertical = 8.dp).padding(end = 8.dp))
             if (onRetry != null) {
                 TextButton(onClick = onRetry, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onErrorContainer)) {
-                    Text("Try again")
+                    Text(action)
                 }
             }
         }
@@ -128,15 +128,18 @@ fun AccountRow(account: ServerAccount, isActive: Boolean, onSelect: () -> Unit, 
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = "@${account.username}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "@${account.username}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (isActive) Pill("Active", MaterialTheme.colorScheme.primary, Modifier.padding(start = 8.dp))
+                }
             }
-            if (isActive) Pill("Active", MaterialTheme.colorScheme.primary, Modifier.padding(start = 8.dp))
             IconButton(onClick = onSignOut) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Outlined.Logout,

@@ -46,9 +46,12 @@ fun NavGraph(accounts: Accounts, preferences: AuthPreferences) {
     val open: (String) -> Unit = { route -> navController.navigate(route) { launchSingleTop = true } }
 
     NavHost(navController = navController, startDestination = start) {
-        composable(Screen.Login.route) {
+        composable(
+            route = Screen.Login.route,
+            arguments = listOf(navArgument("address") { type = NavType.StringType; defaultValue = "" })
+        ) { entry ->
             LoginScreen(
-                viewModel = viewModel { LoginViewModel(preferences) },
+                viewModel = viewModel { LoginViewModel(preferences, entry.arguments!!.getString("address")!!) },
                 onDone = { navController.startWith(Screen.Home.route) },
                 onBack = if (navController.previousBackStackEntry == null) null else navController::back
             )
@@ -62,7 +65,8 @@ fun NavGraph(accounts: Accounts, preferences: AuthPreferences) {
                     accounts = accounts,
                     onRepoClick = { owner, repo, releases -> open(Screen.Repo.route(owner, repo, if (releases) RepoTab.RELEASES else RepoTab.README)) },
                     onSelectAccount = select,
-                    onAddAccount = { open(Screen.Login.route) },
+                    onAddAccount = { open(Screen.Login.route()) },
+                    onSignInAgain = { open(Screen.Login.route(active.serverUrl)) },
                     onSignOut = { signingOut = it },
                     onSettingsClick = { open(Screen.Settings.route) }
                 )
@@ -92,7 +96,7 @@ fun NavGraph(accounts: Accounts, preferences: AuthPreferences) {
                 accounts = accounts,
                 version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() },
                 onBackClick = navController::back,
-                onAddAccount = { open(Screen.Login.route) },
+                onAddAccount = { open(Screen.Login.route()) },
                 onSelectAccount = select,
                 onSignOut = { signingOut = it }
             )
@@ -101,7 +105,7 @@ fun NavGraph(accounts: Accounts, preferences: AuthPreferences) {
 
     // Signed out of the last server.
     LaunchedEffect(active == null) {
-        if (active == null && navController.currentDestination?.route != Screen.Login.route) navController.startWith(Screen.Login.route)
+        if (active == null && navController.currentDestination?.route != Screen.Login.route) navController.startWith(Screen.Login.route())
     }
 
     accounts.all.firstOrNull { it.id == signingOut }?.let { account ->

@@ -560,6 +560,22 @@ class ScreensTest {
     }
 
     @Test
+    fun aTokenThatIsGoneCanBeReplaced() {
+        signedIn()
+        server.token = "new"
+        launch()
+        waitFor("does not accept the token anymore")
+        tap("Sign in")
+        waitFor("Version 17.0.1") // the address is known
+        tab("Token")
+        type("Token", "new")
+        rule.onNode(hasText("Sign in with the token") and hasClickAction()).performScrollTo().performClick()
+        waitFor("74 repositories")
+        assertEquals(listOf("new"), runBlocking { preferences.accounts.first().all }.map { it.token })
+        back() // leaves the app, not back to the sign-in
+    }
+
+    @Test
     fun aTokenThatDoesNotWorkIsNotSaved() {
         launch()
         waitFor("Where are your repositories?")
@@ -569,7 +585,7 @@ class ScreensTest {
         tab("Token")
         type("Token", "nonsense")
         rule.onNode(hasText("Sign in with the token") and hasClickAction()).performScrollTo().performClick()
-        waitFor("does not accept the token")
+        waitFor("does not accept this token")
         assertTrue(runBlocking { preferences.accounts.first().all }.isEmpty())
         type("Token", " t0ken ")
         rule.onNode(hasText("Sign in with the token") and hasClickAction()).performScrollTo().performClick()

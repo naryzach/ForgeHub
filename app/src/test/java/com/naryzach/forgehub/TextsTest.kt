@@ -35,8 +35,8 @@ class TextsTest {
     fun dates() {
         Locale.setDefault(Locale.US)
         TimeZone.setDefault(TimeZone.getTimeZone("America/New_York"))
-        assertEquals("Dec 23, 2026", formatDate("2026-12-24T03:00:00Z"))
-        assertEquals("Dec 24, 2026", formatDate("2026-12-24T13:00:00+02:00"))
+        assertEquals("Dec\u00A023,\u00A02026", formatDate("2026-12-24T03:00:00Z"))
+        assertEquals("Dec\u00A024,\u00A02026", formatDate("2026-12-24T13:00:00+02:00"))
         assertEquals(listOf("", "", "", ""), listOf(null, "", "soon", "0001-01-01T00:00:00Z").map(::formatDate))
         assertEquals(epochSeconds("2026-12-24T11:00:00Z"), epochSeconds("2026-12-24T13:00:00+02:00"))
     }
@@ -66,8 +66,8 @@ class TextsTest {
 
     @Test
     fun simpleFormatting() {
-        val text = parseInlineFormatting("**Bold** and *soft*, `a*b*c`, 2 * 3 * 4, [guide](https://example.com/a), ![logo](x.png) [here](docs/a.md)")
-        assertEquals("Bold and soft, a*b*c, 2 * 3 * 4, guide, logo [here](docs/a.md)", text.text)
+        val text = parseInlineFormatting("**Bold** and *soft*, `a*b*c`, 2 * 3 * 4, [guide](https://example.com/a), ![logo](x.png) [here](docs/a.md \"A\") [1] (no)")
+        assertEquals("Bold and soft, a*b*c, 2 * 3 * 4, guide, logo here [1] (no)", text.text)
         assertEquals(listOf("Bold"), text.spanStyles.filter { it.item.fontWeight == FontWeight.Bold }.map { text.text.substring(it.start, it.end) })
         assertEquals(listOf("soft"), text.spanStyles.filter { it.item.fontStyle == FontStyle.Italic }.map { text.text.substring(it.start, it.end) })
         assertEquals(listOf("https://example.com/a"), text.getLinkAnnotations(0, text.length).map { (it.item as LinkAnnotation.Url).url })

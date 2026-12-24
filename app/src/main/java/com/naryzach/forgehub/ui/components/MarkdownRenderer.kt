@@ -986,7 +986,7 @@ fun CodeBlock(
 private val INLINE = Regex(
     "`([^`]+)`" + // 1 code
         "|!\\[([^\\]]*)\\]\\([^)]*\\)" + // 2 text of a picture
-        "|\\[([^\\]]+)\\]\\((https?://[^)\\s]+)[^)]*\\)" + // 3 and 4 link
+        "|\\[([^\\]]+)\\]\\(([^)\\s]+)[^)]*\\)" + // 3 and 4 link
         "|\\*\\*(?!\\s)(.+?)(?<!\\s)\\*\\*" + // 5 bold
         "|\\*(?![\\s*])([^*]+?)(?<!\\s)\\*" // 6 italic
 )
@@ -999,7 +999,8 @@ fun parseInlineFormatting(text: String): AnnotatedString = buildAnnotatedString 
         val (code, picture, linkText, link, bold, italic) = match.destructured
         when {
             code.isNotEmpty() -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold)) { append(code) }
-            link.isNotEmpty() -> withLink(LinkAnnotation.Url(link, LINK_STYLE)) { append(linkText) }
+            link.startsWith("https://") || link.startsWith("http://") -> withLink(LinkAnnotation.Url(link, LINK_STYLE)) { append(linkText) }
+            link.isNotEmpty() -> append(linkText) // to another file, which has no address here
             bold.isNotEmpty() -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(bold) }
             italic.isNotEmpty() -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(italic) }
             else -> append(picture)

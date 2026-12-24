@@ -8,6 +8,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.naryzach.forgehub.data.api.ForgejoApiClient
+import com.naryzach.forgehub.data.api.ForgejoException
 import com.naryzach.forgehub.data.model.RepoSort
 import com.naryzach.forgehub.data.model.Repository
 import com.naryzach.forgehub.ui.epochSeconds
@@ -34,6 +35,10 @@ class HomeViewModel(private val client: ForgejoApiClient) : ViewModel() {
     var isLoading by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
+        private set
+
+    /** The token was deleted on the server, so trying again does not help. */
+    var needsSignIn by mutableStateOf(false)
         private set
 
     /** Null as long as there is no answer: the user's own repositories, or everything on the server that fits the search. */
@@ -78,7 +83,10 @@ class HomeViewModel(private val client: ForgejoApiClient) : ViewModel() {
             result.onSuccess {
                 if (query.isBlank()) mine = it else found = it
                 loadedAt = SystemClock.elapsedRealtime()
-            }.onFailure { error = it.message }
+            }.onFailure {
+                error = it.message
+                needsSignIn = (it as? ForgejoException)?.code == 401
+            }
             isLoading = false
         }
     }
