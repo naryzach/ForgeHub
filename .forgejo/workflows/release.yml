@@ -58,7 +58,7 @@ jobs:
           chmod 600 keystore.properties keystore/sideload.jks android-home/debug.keystore
 
       - name: Test and build the release and debug APKs
-        run: sh ./gradlew --no-daemon --console=plain -Dorg.gradle.jvmargs=-Xmx2g -Dorg.gradle.workers.max=2 :app:assembleRelease :app:assembleDebug
+        run: sh ./gradlew --no-daemon --console=plain -Dorg.gradle.jvmargs=-Xmx2g -Dorg.gradle.workers.max=2 :app:testDebugUnitTest :app:assembleRelease :app:assembleDebug
 
       - name: Check the APKs are signed with the expected key
         run: |
